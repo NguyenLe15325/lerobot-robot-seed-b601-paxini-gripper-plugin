@@ -98,7 +98,7 @@ def test_closed_loop_teleop_and_mock_robot_with_force_guard_anti_windup() -> Non
         assert abs(act0["gripper.pos"] - obs0["gripper.pos"]) < 1.5
         assert abs(act0["left_finger.pos"] - obs0["left_finger.pos"]) < 1.5
 
-        # 2. Engage clutch, lift arm +4 cm, and push stick down to close onto the 45 mm object.
+        # 2. Engage clutch, lift arm +4 cm, and push right-hand stick LEFT (-1.0) to grip the 45 mm object.
         spec = VARIANT_SPECS["rs"]
         for step in range(25):
             now = time.monotonic()
@@ -107,9 +107,10 @@ def test_closed_loop_teleop_and_mock_robot_with_force_guard_anti_windup() -> Non
                 ControllerState(
                     connected=True,
                     timestamp=now,
+                    handedness="right",
                     pos=(0.0, lift, -0.01 * min(1.0, step / 10.0)),
                     grip=1.0,
-                    thumbstick=(0.0, 1.0),  # Close jaws
+                    thumbstick=(-1.0, 0.0),  # Right hand: Left = grip/close jaws
                 )
             )
             action = teleop.get_action()
@@ -139,16 +140,17 @@ def test_closed_loop_teleop_and_mock_robot_with_force_guard_anti_windup() -> Non
         assert obs["gripper.pos"] > 38.0
         assert tel.gripper_width_mm > 38.0
 
-        # 3. Roll fingers in-hand (+X stick) while holding object!
+        # 3. Pitch fingers DOWN/Forward (stick UP: ty = -1.0 -> positive deg) while holding object!
         for _ in range(10):
             now = time.monotonic()
             teleop.inject_controller_state(
                 ControllerState(
                     connected=True,
                     timestamp=now,
+                    handedness="right",
                     pos=(0.0, 0.04, -0.01),
                     grip=0.0,
-                    thumbstick=(1.0, 0.0),
+                    thumbstick=(0.0, -1.0),  # Stick UP/Forward -> pitch fingers DOWN (+deg)
                 )
             )
             action = teleop.get_action()
@@ -179,15 +181,19 @@ def test_homing_keeps_jaw_width_and_centers_fingers() -> None:
     )
     teleop.connect()
     try:
-        # Close jaws partially and roll fingers.
+        # Close jaws partially (right hand: stick LEFT) and pitch fingers DOWN (stick UP/Forward).
         for _ in range(4):
             t = time.monotonic()
-            teleop.inject_controller_state(ControllerState(connected=True, timestamp=t, thumbstick=(0.0, 1.0)))
+            teleop.inject_controller_state(
+                ControllerState(connected=True, timestamp=t, handedness="right", thumbstick=(-1.0, 0.0))
+            )
             teleop.get_action()
             time.sleep(0.03)
         for _ in range(4):
             t = time.monotonic()
-            teleop.inject_controller_state(ControllerState(connected=True, timestamp=t, thumbstick=(1.0, 0.0)))
+            teleop.inject_controller_state(
+                ControllerState(connected=True, timestamp=t, handedness="right", thumbstick=(0.0, -1.0))
+            )
             act = teleop.get_action()
             time.sleep(0.03)
 

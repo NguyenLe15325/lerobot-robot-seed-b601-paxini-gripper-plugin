@@ -51,12 +51,14 @@ class B601PaxiniMetaQuest3TeleopConfig(TeleoperatorConfig):
 
     # Control profile for the 3-DOF PaXini tactile gripper + Index Trigger:
     # - "joystick_precision" (default):
-    #     Thumbstick Y = continuous jaw width (mm), Thumbstick X = sync finger roll (deg),
+    #     Thumbstick Y = continuous finger pitch (Up/Forward = pitch DOWN, Down/Back = pitch UP),
+    #     Thumbstick X = continuous jaw width (Right hand: Right=open / Left=grip;
+    #                    Left hand: Left=open / Right=grip),
     #     Hold Index Trigger = Precision "Snail Mode" (precision_scale speed),
     #     Double-tap B/Y = smoothly center fingers to 0 deg.
     # - "trigger_jaws":
     #     Index Trigger = continuous analog jaw width (squeeze closes),
-    #     Thumbstick Y = sync finger roll (deg), Thumbstick X = differential finger roll (deg).
+    #     Thumbstick Y = sync finger pitch, Thumbstick X = differential finger roll.
     control_profile: ControlProfile = "joystick_precision"
     precision_scale: float = 0.35
     trigger_precision_threshold: float = 0.35

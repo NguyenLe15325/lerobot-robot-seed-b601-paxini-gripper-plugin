@@ -56,8 +56,8 @@ class TeleopTelemetry:
 class B601PaxiniMetaQuest3Teleop(Teleoperator):
     """Meta Quest 3 WebXR 9-DOF teleoperator for Seeed reBot B601-RS + PaXini Tactile Gripper v2.
 
-    Reads 6-DOF controller pose, deadman clutch (grip), 2-axis thumbstick (jaw width +
-    in-hand finger roll with anti-crosstalk), Index Trigger (precision snail mode or
+    Reads 6-DOF controller pose, deadman clutch (grip), 2-axis thumbstick (finger pitch Y +
+    handed jaw open/grip X with anti-crosstalk), Index Trigger (precision snail mode or
     analog jaws), and utility buttons (A/X=home, B/Y=orientation lock / double-tap=center fingers)
     over WebXR; solves Pinocchio CLIK at `gripper_tcp_link`; animates all 10 joints in MeshCat;
     and emits 9-DOF LeRobot actions compatible with `seeed_b601_rs_paxini_follower`.

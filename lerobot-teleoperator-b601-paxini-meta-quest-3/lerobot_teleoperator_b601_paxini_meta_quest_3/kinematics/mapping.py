@@ -7,8 +7,11 @@ into target SE(3) TCP poses in the B601-RS base frame (right-handed Z-up: +X for
 Supported single-controller profiles:
   - "joystick_precision" (default):
       * Grip (squeeze)     : deadman clutch for 6-DOF arm tracking
-      * Thumbstick Y       : continuous jaw width (0..102 mm, release holds)
-      * Thumbstick X       : continuous synchronized finger roll (-88..+88 deg, release holds)
+      * Thumbstick Y       : continuous synchronized finger pitch (-88..+88 deg, release holds;
+                             Up/Forward pitches fingertips DOWN toward +88 deg,
+                             Down/Back pitches fingertips UP toward -88 deg)
+      * Thumbstick X       : continuous jaw width (0..102 mm, release holds; handedness-aware:
+                             Right hand: Right = Open, Left = Grip; Left hand: Left = Open, Right = Grip)
                              with dominant-axis anti-crosstalk shaping
       * Index Trigger hold : Precision "Snail Mode" (scales arm, jaw & finger speed with
                              seamless re-anchoring so there is never a position jump!)
@@ -17,7 +20,7 @@ Supported single-controller profiles:
       * Button B / Y       : single tap toggles orientation lock; double-tap centers fingers to 0 deg
   - "trigger_jaws":
       * Index Trigger      : continuous analog jaw width (squeeze closes, release opens)
-      * Thumbstick Y       : continuous synchronized finger roll
+      * Thumbstick Y       : continuous synchronized finger pitch (Up = pitch DOWN, Down = pitch UP)
       * Thumbstick X       : continuous differential finger roll (left += d, right -= d)
 """
 
@@ -450,9 +453,13 @@ class QuestPoseMapper:
         allow_finger = self._clutch_engaged or not self.config.finger_requires_clutch
 
         if self.config.control_profile == "joystick_precision":
-            if allow_jaw and vy != 0.0:
-                jaw_sign = -1.0 if self.config.gripper_invert else 1.0
-                delta_mm = jaw_sign * vy * float(self.config.gripper_speed_mm_s) * speed_mult * dt
+            # Horizontal X = jaw width (handedness-aware: outward = open, inward = grip).
+            #   Right controller: +X (right) opens, -X (left) grips.
+            #   Left controller:  -X (left)  opens, +X (right) grips.
+            if allow_jaw and vx != 0.0:
+                hand_sign = -1.0 if state.handedness == "left" else 1.0
+                jaw_sign = (-1.0 if self.config.gripper_invert else 1.0) * hand_sign
+                delta_mm = jaw_sign * vx * float(self.config.gripper_speed_mm_s) * speed_mult * dt
                 if self.config.gripper_max_step_mm > 0.0:
                     delta_mm = float(
                         np.clip(delta_mm, -self.config.gripper_max_step_mm, self.config.gripper_max_step_mm)
@@ -470,10 +477,13 @@ class QuestPoseMapper:
                     )
                 )
 
-            if allow_finger and vx != 0.0:
+            # Vertical Y = synchronized finger pitch (flight-stick / wrist-tilt convention):
+            #   Push Up/Forward (vy > 0)   -> +deg (fingertips pitch DOWN/forward toward +88 deg)
+            #   Pull Down/Back  (vy < 0)   -> -deg (fingertips pitch UP/back toward -88 deg)
+            if allow_finger and vy != 0.0:
                 finger_input_active = True
                 f_sign = -1.0 if self.config.finger_invert else 1.0
-                delta_deg = f_sign * vx * float(self.config.finger_speed_deg_s) * speed_mult * dt
+                delta_deg = f_sign * vy * float(self.config.finger_speed_deg_s) * speed_mult * dt
                 if self.config.finger_max_step_deg > 0.0:
                     delta_deg = float(
                         np.clip(delta_deg, -self.config.finger_max_step_deg, self.config.finger_max_step_deg)
@@ -493,7 +503,7 @@ class QuestPoseMapper:
                     )
                 )
         else:
-            # "trigger_jaws": Index Trigger = analog jaw width; Stick Y = sync roll; Stick X = diff roll.
+            # "trigger_jaws": Index Trigger = analog jaw width; Stick Y = sync pitch; Stick X = diff roll.
             if allow_jaw:
                 desired_mm = self._map_trigger_to_width_mm(state.trigger)
                 g_alpha = float(np.clip(self.config.trigger_smoothing_alpha, 0.01, 1.0))

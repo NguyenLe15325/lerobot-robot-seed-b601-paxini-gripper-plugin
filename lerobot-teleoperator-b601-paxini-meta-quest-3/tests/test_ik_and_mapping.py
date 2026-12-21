@@ -95,13 +95,18 @@ def test_anti_crosstalk_thumbstick_separates_jaws_and_fingers() -> None:
     )
 
     t = 1.0
-    mapper.update(ControllerState(connected=True, timestamp=t), t, np.array([0.3, 0.0, 0.25]), np.eye(3))
+    mapper.update(
+        ControllerState(connected=True, timestamp=t, handedness="right"),
+        t,
+        np.array([0.3, 0.0, 0.25]),
+        np.eye(3),
+    )
 
-    # Push stick strongly DOWN (+0.90) with slight accidental X drift (+0.22):
+    # Right hand: push stick strongly LEFT (-0.90 = grip) with slight accidental Y drift (+0.22):
     # Jaws must close cleanly while fingers stay untouched at 0.0 deg!
     t += 0.1
     out = mapper.update(
-        ControllerState(connected=True, timestamp=t, thumbstick=(0.22, 0.90)),
+        ControllerState(connected=True, timestamp=t, handedness="right", thumbstick=(-0.90, 0.22)),
         t,
         np.array([0.3, 0.0, 0.25]),
         np.eye(3),
@@ -110,19 +115,59 @@ def test_anti_crosstalk_thumbstick_separates_jaws_and_fingers() -> None:
     assert np.isclose(out.left_finger_deg, 0.0, atol=1e-6)
     assert np.isclose(out.right_finger_deg, 0.0, atol=1e-6)
 
-    # Now push stick strongly RIGHT (+0.90) with slight accidental Y drift (-0.22):
-    # Both fingers must roll positively synchronously while jaw width stays locked!
-    prev_w = out.gripper_width_mm
+    # Right hand: push stick RIGHT (+0.90 = open) -> jaws open back up!
+    closed_w = out.gripper_width_mm
     t += 0.1
-    out2 = mapper.update(
-        ControllerState(connected=True, timestamp=t, thumbstick=(0.90, -0.22)),
+    out_open_r = mapper.update(
+        ControllerState(connected=True, timestamp=t, handedness="right", thumbstick=(0.90, 0.0)),
         t,
         np.array([0.3, 0.0, 0.25]),
         np.eye(3),
     )
-    assert np.isclose(out2.gripper_width_mm, prev_w, atol=1e-6)
-    assert out2.left_finger_deg > 5.0
-    assert np.isclose(out2.left_finger_deg, out2.right_finger_deg, atol=1e-6)
+    assert out_open_r.gripper_width_mm > closed_w + 5.0
+
+    # Left hand mirror symmetry: stick RIGHT (+0.90 = grip/close), stick LEFT (-0.90 = open)!
+    w_before_l = out_open_r.gripper_width_mm
+    t += 0.1
+    out_grip_l = mapper.update(
+        ControllerState(connected=True, timestamp=t, handedness="left", thumbstick=(0.90, 0.0)),
+        t,
+        np.array([0.3, 0.0, 0.25]),
+        np.eye(3),
+    )
+    assert out_grip_l.gripper_width_mm < w_before_l - 5.0
+    t += 0.1
+    out_open_l = mapper.update(
+        ControllerState(connected=True, timestamp=t, handedness="left", thumbstick=(-0.90, 0.0)),
+        t,
+        np.array([0.3, 0.0, 0.25]),
+        np.eye(3),
+    )
+    assert out_open_l.gripper_width_mm > out_grip_l.gripper_width_mm + 5.0
+
+    # Push stick strongly UP/Forward (WebXR ty = -0.90) with slight accidental X drift (+0.22):
+    # Fingers must pitch DOWN (+deg, flight-stick/wrist-tilt convention) while jaw width stays locked!
+    prev_w = out_open_l.gripper_width_mm
+    t += 0.1
+    out_up = mapper.update(
+        ControllerState(connected=True, timestamp=t, handedness="right", thumbstick=(0.22, -0.90)),
+        t,
+        np.array([0.3, 0.0, 0.25]),
+        np.eye(3),
+    )
+    assert np.isclose(out_up.gripper_width_mm, prev_w, atol=1e-6)
+    assert out_up.left_finger_deg > 5.0
+    assert np.isclose(out_up.left_finger_deg, out_up.right_finger_deg, atol=1e-6)
+
+    # Pull stick DOWN/Back (WebXR ty = +0.90) -> fingers pitch UP (negative direction)!
+    t += 0.1
+    out_down = mapper.update(
+        ControllerState(connected=True, timestamp=t, handedness="right", thumbstick=(0.0, 0.90)),
+        t,
+        np.array([0.3, 0.0, 0.25]),
+        np.eye(3),
+    )
+    assert out_down.left_finger_deg < out_up.left_finger_deg - 5.0
 
 
 def test_precision_mode_reanchors_without_position_jump() -> None:

@@ -11,8 +11,8 @@ Standalone LeRobot `Teleoperator` plugin (`b601_paxini_meta_quest_3`) for **9-DO
 - **Combined B601-RS + PaXini v2.0.0 URDF & MeshCat 3D Preview**: Pivots 6-DOF rotations accurately around `gripper_tcp_link` (`152.95 mm` from the `2-M7-STATOR` flange) and animates arm + opposing jaw sliders + `±90°` rotating tactile fingers in real time.
 - **Zero-Jump Startup Sync**: Starts at exact hardware neutral (`arm = [0..0]°`, `gripper = 102.0 mm` open, `fingers = 0.0°`) matching `SeeedB601RSPaxiniFollower.connect()`.
 - **Industrial Teleop Ergonomics**:
-  - Default `joystick_precision` profile: Thumbstick Y = jaws, Thumbstick X = synchronized finger roll (with dominant-axis anti-crosstalk), Index Trigger hold = `0.35×` precision snail mode (with discontinuity-free re-anchoring!), double-tap B/Y = smooth finger recenter.
-  - Optional `trigger_jaws` profile: Index Trigger = analog jaw width, Thumbstick Y = sync finger roll, Thumbstick X = differential finger roll.
+  - Default `joystick_precision` profile: Thumbstick Y = finger pitch (Up/Forward = pitch down, Down/Back = pitch up, `±88°`), Thumbstick X = handed jaw width (Right hand: Right = open / Left = grip; Left hand: Left = open / Right = grip) with dominant-axis anti-crosstalk, Index Trigger hold = `0.35×` precision snail mode (with discontinuity-free re-anchoring), double-tap B/Y = smooth finger recenter.
+  - Optional `trigger_jaws` profile: Index Trigger = analog jaw width, Thumbstick Y = sync finger pitch, Thumbstick X = differential finger roll.
   - `send_feedback()` anti-windup clamp + live WebXR tactile force HUD + controller haptic pulse on tactile contact / force guard.
 
 ## Controls (Meta Quest 3 Single Controller — Default `joystick_precision`)
@@ -20,8 +20,8 @@ Standalone LeRobot `Teleoperator` plugin (`b601_paxini_meta_quest_3`) for **9-DO
 | Control | Function |
 | --- | --- |
 | **Grip (Squeeze)** | **Deadman clutch** — hold to track 6-DOF arm motion; release to freeze & reposition hand |
-| **Thumbstick Up / Down (Y)** | **Continuous jaw opening / closing** (`0–102 mm`); release stick to hold exact width |
-| **Thumbstick Left / Right (X)** | **Continuous in-hand finger roll** (`±88°`, synchronized `L == R`); release stick to hold exact angle |
+| **Thumbstick Up / Down (Y)** | **Continuous finger pitch** (`±88°`, synchronized `L == R`) — Up/Forward pitches fingertips DOWN (`+deg`), Down/Back pitches fingertips UP (`-deg`); release holds |
+| **Thumbstick Left / Right (X)** | **Continuous jaw open / grip** (`0–102 mm`, handedness-aware) — **Right hand**: Right = Open, Left = Grip; **Left hand**: Left = Open, Right = Grip; release holds |
 | **Index Trigger (Hold)** | **Precision ("Snail") Mode** — smoothly scales arm, jaw, and finger speed to `0.35×` for delicate tactile work |
 | **Click Thumbstick** | **Align / Lock Forward (`+X`)** to controller pointer (headset-independent) |
 | **A (Right) / X (Left)** | **Smooth Home Return** — arm → `0°`, fingers → `0°` (keeps jaw width by default so held objects aren't dropped) |

@@ -64,16 +64,17 @@ def _build_mock_state(mode: str, t: float, hand: str) -> ControllerState:
 
     quat = Rotation.from_euler("xyz", [pitch * ramp, yaw * ramp, roll * ramp]).as_quat()
 
-    # Cycle sequentially between closing jaws, rolling fingers +45/-45 deg, and opening jaws.
+    # Cycle sequentially: grip inward -> pitch fingers DOWN -> pitch fingers UP -> open outward.
+    inward_x = 0.85 if hand == "left" else -0.85
     phase = tau % 8.0
     if phase < 2.0:
-        stick = (0.0, 0.85)   # Down -> close jaws
+        stick = (inward_x, 0.0)   # Inward -> grip/close jaws
     elif phase < 4.0:
-        stick = (0.75, 0.0)   # Right -> roll fingers +deg
+        stick = (0.0, -0.75)      # Up/Forward -> pitch fingers DOWN (+deg)
     elif phase < 6.0:
-        stick = (-0.75, 0.0)  # Left -> roll fingers -deg
+        stick = (0.0, 0.75)       # Down/Back  -> pitch fingers UP (-deg)
     else:
-        stick = (0.0, -0.85)  # Up -> open jaws
+        stick = (-inward_x, 0.0)  # Outward -> open jaws
 
     return ControllerState(
         connected=True,

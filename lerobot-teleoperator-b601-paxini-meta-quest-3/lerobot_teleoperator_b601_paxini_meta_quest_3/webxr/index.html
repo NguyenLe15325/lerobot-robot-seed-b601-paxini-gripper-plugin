@@ -119,13 +119,13 @@
     </div>
 
     <div class="gauge-label">
-      <span>Jaw Opening (Thumbstick Y)</span>
+      <span id="jaw-gauge-title">Jaw Opening (Thumbstick Right=Open / Left=Grip)</span>
       <span id="gripper-label">102.0 mm</span>
     </div>
     <div class="bar-wrap"><div class="bar-fill" id="gripper-bar" style="width: 100%;"></div></div>
 
     <div class="gauge-label">
-      <span>Finger Rotation (Thumbstick X)</span>
+      <span>Finger Pitch (Thumbstick Up=Pitch Down / Down=Pitch Up)</span>
       <span id="finger-label">L: 0.0° | R: 0.0°</span>
     </div>
     <div class="bar-wrap">
@@ -140,11 +140,11 @@
 
     <div class="telemetry" id="telemetry">Waiting for WebXR session...</div>
 
-    <div class="legend">
+    <div class="legend" id="controls-legend">
       <strong>Controls (Default: Joystick + Precision):</strong><br/>
       • <strong>Hold Grip</strong>: Deadman clutch — engage 6-DOF arm tracking<br/>
-      • <strong>Thumbstick Up / Down</strong>: Open / close jaws (0–102 mm); release holds<br/>
-      • <strong>Thumbstick Left / Right</strong>: Roll tactile fingers (±88°); release holds<br/>
+      • <span id="jaw-legend-item"><strong>Thumbstick Right / Left</strong>: Open / grip jaws (0–102 mm); release holds</span><br/>
+      • <strong>Thumbstick Up / Down</strong>: Pitch tactile fingers down / up (±88°); release holds<br/>
       • <strong>Hold Index Trigger</strong>: Precision ("Snail") mode (0.35× speed)<br/>
       • <strong>Click Thumbstick</strong>: Align forward (+X) to controller pointer<br/>
       • <strong>A / X</strong>: Smooth return to home · <strong>B / Y</strong>: Pos-only (double-tap: center fingers)
@@ -154,9 +154,25 @@
   <script>
     const params = new URLSearchParams(window.location.search);
     const handSelect = document.getElementById("hand-select");
+    const jawGaugeTitle = document.getElementById("jaw-gauge-title");
+    const jawLegendItem = document.getElementById("jaw-legend-item");
     if (params.get("hand") === "left" || params.get("hand") === "right") {
       handSelect.value = params.get("hand");
     }
+
+    function updateHandedLabels() {
+      if (handSelect.value === "left") {
+        jawGaugeTitle.textContent = "Jaw Opening (Thumbstick Left=Open / Right=Grip)";
+        jawLegendItem.innerHTML =
+          "<strong>Thumbstick Left / Right</strong>: Open / grip jaws (0–102 mm); release holds";
+      } else {
+        jawGaugeTitle.textContent = "Jaw Opening (Thumbstick Right=Open / Left=Grip)";
+        jawLegendItem.innerHTML =
+          "<strong>Thumbstick Right / Left</strong>: Open / grip jaws (0–102 mm); release holds";
+      }
+    }
+    handSelect.addEventListener("change", updateHandedLabels);
+    updateHandedLabels();
 
     const wsPill = document.getElementById("ws-pill");
     const ikPill = document.getElementById("ik-pill");
