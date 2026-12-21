@@ -27,8 +27,8 @@ Standalone LeRobot `Robot` plugin (`seeed_b601_rs_paxini_follower`) integrating 
 ## Installation
 
 ```bash
-# Activate your LeRobot environment, then install the gripper package and this plugin:
-pip install -e /path/to/paxini_tactile_gripper/software
+# Activate your LeRobot environment, then install the gripper package (+ paxini-sdk) and this plugin:
+pip install -e "/path/to/paxini_tactile_gripper/software[paxini]"
 pip install -e ./lerobot-robot-seeed-b601-paxini-gripper
 ```
 
@@ -54,6 +54,27 @@ lerobot-teleoperate \
   --robot.gripper_mock=true \
   --teleop.type=b601_paxini_meta_quest_3 \
   --teleop.id=quest3_leader
+```
+
+### Calibration & Recalibration
+
+- **Keep the same `--robot.id`:** On the first run for a given `--robot.id`, the follower guides you to place the 6-DOF B601-RS arm in its zero pose and saves calibration to `~/.cache/huggingface/lerobot/calibration/robots/seeed_b601_rs_paxini_follower/<robot.id>.json`. Reusing the same `--robot.id` loads that file automatically; changing `--robot.id` triggers calibration again.
+- **PaXini Gripper setup:** The 3 Feetech servos rely on their assembly-configured single-turn EEPROM limits (never overwritten by LeRobot). On `connect()`, the robot verifies EEPROM safety, opens the jaws to `102 mm`, centers both fingers to `0°`, and tares the tactile sensors in free air. Use the `paxini-gripper` CLI for initial hardware checks or sensor rebinding:
+
+```bash
+paxini-gripper inspect-eeprom      # Verify single-turn [0, 4095] servo EEPROM limits
+paxini-gripper bind-sensors        # Tap LEFT pad to bind Left/Right channels on 5-port board
+paxini-gripper calibrate-sensors   # Hardware zero calibration (keep both pads completely untouched!)
+```
+
+- **To recalibrate the 6-DOF arm intentionally** (press `c` when prompted, or delete the saved `.json` file):
+
+```bash
+lerobot-calibrate \
+  --robot.type=seeed_b601_rs_paxini_follower \
+  --robot.id=b601_rs_paxini \
+  --robot.port=can0 \
+  --robot.can_adapter=socketcan
 ```
 
 ## Running Tests

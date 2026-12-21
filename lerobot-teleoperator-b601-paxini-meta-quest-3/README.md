@@ -67,6 +67,29 @@ lerobot-teleoperate \
   --robot.gravity_compensation=true
 ```
 
+Optional flags: add `--teleop.wait_for_client=false` (skip waiting for Quest 3 before starting the loop), `--teleop.handedness=left`, `--teleop.control_profile=trigger_jaws`, `--teleop.use_ssl=false` (with USB-C `adb reverse`), or `--teleop.enable_visualizer=false` (headless). Active URLs are also saved to `~/.cache/lerobot_teleoperator_b601_paxini_meta_quest_3/urls.txt`.
+
+### Calibration & Recalibration
+
+- **Keep the same `--robot.id`:** On the first run for a given `--robot.id`, the B601-RS follower calibrates the 6 arm joints' zero offsets (sit-down zero pose) and saves them to `~/.cache/huggingface/lerobot/calibration/robots/seeed_b601_rs_paxini_follower/<robot.id>.json`. Subsequent runs with the **same `--robot.id`** reuse that saved calibration automatically (skipping the calibration prompt; changing `--robot.id` triggers calibration again).
+- **PaXini Gripper (no LeRobot zero-calibration needed):** The 3 Feetech STS servos use assembly-calibrated single-turn EEPROM limits (`[0, 4095]`) verified automatically on `connect()`, then auto-open to `102 mm`, center fingers to `0°`, and software-tare the tactile pads in free air. For first-time gripper hardware setup or if sensor ports change, run:
+
+```bash
+paxini-gripper inspect-eeprom      # Read-only single-turn EEPROM safety check
+paxini-gripper bind-sensors        # Tap LEFT pad to bind Left/Right PaXini channels
+paxini-gripper calibrate-sensors   # Hardware zero calibration (keep pads untouched!)
+```
+
+- **To recalibrate the 6-DOF arm intentionally** (press `c` when prompted, or delete the saved `.json` file):
+
+```bash
+lerobot-calibrate \
+  --robot.type=seeed_b601_rs_paxini_follower \
+  --robot.id=b601_rs_paxini \
+  --robot.port=can0 \
+  --robot.can_adapter=socketcan
+```
+
 ## Running Tests
 
 ```bash

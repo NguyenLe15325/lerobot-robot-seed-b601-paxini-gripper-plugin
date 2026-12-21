@@ -14,10 +14,10 @@ Two standalone, pip-installable LeRobot plugins for operating the **Seeed reBot 
 Activate your LeRobot Python environment (conda/venv) and install the gripper dependency plus both plugins from the repository root:
 
 ```bash
-# 1. Install the PaXini Tactile Gripper control package (installs pyserial & PyYAML automatically)
+# 1. Install the PaXini Tactile Gripper control package + PaXini SDK (installs pyserial, PyYAML & paxini-sdk)
 #    Clone it if you don't already have a local copy:
 #    git clone https://github.com/NguyenLe15325/paxini_tactile_gripper.git
-pip install -e /path/to/paxini_tactile_gripper/software
+pip install -e "/path/to/paxini_tactile_gripper/software[paxini]"
 
 # 2. Install both standalone LeRobot plugins
 pip install -e ./lerobot-robot-seeed-b601-paxini-gripper --no-deps
@@ -36,7 +36,27 @@ python lerobot-teleoperator-b601-paxini-meta-quest-3/scripts/test_teleop_sim.py 
   --mock figure8 --with-mock-robot
 ```
 
-### 2. Physical Robot Teleoperation (`lerobot-teleoperate`)
+### 2. Calibration & Recalibration
+
+- **One-time PaXini gripper hardware check** (Feetech servos use assembly-calibrated single-turn EEPROM limits and do not need LeRobot zero-calibration):
+
+```bash
+paxini-gripper inspect-eeprom      # Verify single-turn [0, 4095] servo limits
+paxini-gripper bind-sensors        # Tap LEFT pad to bind Left/Right channels
+paxini-gripper calibrate-sensors   # Hardware zero calibration (keep pads untouched!)
+```
+
+- **6-DOF B601-RS arm calibration:** Keep the same `--robot.id` across runs to automatically reuse `~/.cache/huggingface/lerobot/calibration/robots/seeed_b601_rs_paxini_follower/<robot.id>.json`. To calibrate or recalibrate intentionally (press `c` when prompted, or delete the saved `.json` file):
+
+```bash
+lerobot-calibrate \
+  --robot.type=seeed_b601_rs_paxini_follower \
+  --robot.id=b601_rs_paxini \
+  --robot.port=can0 \
+  --robot.can_adapter=socketcan
+```
+
+### 3. Physical Robot Teleoperation (`lerobot-teleoperate`)
 
 ```bash
 lerobot-teleoperate \
@@ -52,7 +72,7 @@ lerobot-teleoperate \
 
 Add `--robot.include_tactile_images=true` and `--display_data=true` to stream live `(64, 32, 3)` tactile pad images alongside cameras in Rerun / `lerobot-record`.
 
-### 3. Run Full Test Suites
+### 4. Run Full Test Suites
 
 ```bash
 pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-paxini-meta-quest-3/tests -v
