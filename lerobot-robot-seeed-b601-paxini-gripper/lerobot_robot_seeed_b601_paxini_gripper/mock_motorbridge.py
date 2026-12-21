@@ -13,6 +13,8 @@ class MockMotorState:
     vel: float = 0.0   # rad/s
     torq: float = 0.0  # N*m
     t_mos: float = 32.0  # deg C
+    status_code: int = 2
+    fault_code: int = 0
 
 
 class MockRobStrideMotor:

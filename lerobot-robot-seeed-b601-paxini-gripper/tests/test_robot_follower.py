@@ -279,3 +279,47 @@ def test_overheat_protection_and_tactile_renderer() -> None:
     finally:
         robot._emergency_disable_requested = True
         robot.disconnect()
+
+
+def test_connect_homes_gripper_before_enabling_arm_motors() -> None:
+    """Regression test: gripper connect/homing must finish BEFORE arm motors are enabled
+    so RS-06 CAN watchdogs (e.g. can_timeout=4000 -> ~200 ms) never expire during connect()."""
+    robot = _make_mock_robot()
+    events: list[str] = []
+
+    orig_connect_gripper = robot._connect_gripper
+    orig_configure = robot.configure
+
+    def tracked_connect_gripper(*args, **kwargs):
+        # Arm motors must still be disabled while the blocking gripper homing runs.
+        assert all(not m.enabled for m in robot.motors.values())
+        events.append("connect_gripper_start")
+        res = orig_connect_gripper(*args, **kwargs)
+        assert all(not m.enabled for m in robot.motors.values())
+        events.append("connect_gripper_done")
+        return res
+
+    def tracked_configure(*args, **kwargs):
+        events.append("configure_start")
+        res = orig_configure(*args, **kwargs)
+        events.append("configure_done")
+        return res
+
+    robot._connect_gripper = tracked_connect_gripper  # type: ignore[method-assign]
+    robot.configure = tracked_configure  # type: ignore[method-assign]
+
+    robot.connect()
+    try:
+        assert events == [
+            "connect_gripper_start",
+            "connect_gripper_done",
+            "configure_start",
+            "configure_done",
+        ]
+        # Every RS arm motor must be enabled and have received an immediate zero-kp keepalive.
+        for motor in robot.motors.values():
+            assert motor.enabled is True
+            assert motor.last_cmd.get("kp") == 0.0
+            assert motor.last_cmd.get("kd", 0.0) > 0.0
+    finally:
+        robot.disconnect()

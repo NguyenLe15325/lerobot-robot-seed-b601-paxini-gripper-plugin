@@ -473,16 +473,18 @@ class SeeedB601PaxiniFollowerBase(Robot):
             for cam in self.cameras.values():
                 cam.connect()
 
-            self.configure()
-
-            # Connect PaXini gripper (verifies single-turn EEPROM before torque-on;
-            # opens -> centers -> tares tactile when calibrate=True).
+            # Connect & home PaXini gripper and load gravity URDF BEFORE enabling the arm!
+            # Gripper homing + tactile tare blocks for several seconds with zero arm CAN
+            # traffic, which otherwise trips RS-06 CAN watchdogs (e.g. can_timeout=4000 ->
+            # ~200 ms) and leaves Motors 1-3 disabled with zero torque before teleop starts.
             self._connect_gripper(
                 enable_torque=bool(calibrate),
                 run_home_and_tare=bool(calibrate),
             )
-
             self._build_gravity_pairing()
+
+            # Configure & enable arm motors LAST so control frames begin immediately.
+            self.configure()
             logger.info("%s connected.", self)
         except Exception:
             self._cleanup_partial_connect()
@@ -557,14 +559,32 @@ class SeeedB601PaxiniFollowerBase(Robot):
 
     def configure(self) -> None:
         """Configure all 6 arm motors to their operating mode and enable arm torque."""
-        self.bus.disable_all()
         if self.config.mock_arm:
+            self.bus.disable_all()
             for motor in self.motors.values():
+                motor.clear_error()
                 motor.ensure_mode("MIT" if self.motor_type == "rs" else "POS_VEL")
             self.bus.enable_all()
+            if self.motor_type == "rs":
+                for motor_name, motor in self.motors.items():
+                    kd = float(getattr(self.config, "mit_kd", {}).get(motor_name, 2.0))
+                    motor.send_mit(0.0, 0.0, 0.0, min(kd, 3.0), 0.0)
             return
 
         from motorbridge import Mode as MotorBridgeMode
+
+        # Clear any latched motor faults (e.g. prior CAN watchdog timeout) before mode switch.
+        for motor_name, motor in self.motors.items():
+            try:
+                motor.clear_error()
+            except Exception as exc:
+                logger.warning("clear_error failed for %s: %s", motor_name, exc)
+
+        self.bus.disable_all()
+        if self.motor_type == "rs":
+            # Match motorbridge CLI sequencing: some RobStride firmwares ignore
+            # run_mode writes sent immediately after disable.
+            time.sleep(0.06)
 
         num_retry = 9
         target_mode = MotorBridgeMode.MIT if self.motor_type == "rs" else MotorBridgeMode.POS_VEL
@@ -572,13 +592,43 @@ class SeeedB601PaxiniFollowerBase(Robot):
             for attempt in range(num_retry + 1):
                 try:
                     motor.ensure_mode(target_mode)
+                    if self.motor_type == "rs" and hasattr(motor, "robstride_get_param_i8"):
+                        time.sleep(0.02)
+                        actual_mode = motor.robstride_get_param_i8(0x7005, 200)
+                        if actual_mode != 0:
+                            raise RuntimeError(f"RobStride run_mode readback {actual_mode} != 0 (MIT)")
                     break
                 except Exception as exc:
                     if attempt == num_retry:
                         raise exc
                     time.sleep(MEDIUM_TIMEOUT_SEC)
             logger.info("%s ensure mode %s", motor_name, target_mode)
+
         self.bus.enable_all()
+
+        if self.motor_type == "rs":
+            time.sleep(0.02)
+            # Send an immediate zero-kp damping keepalive so RS-06 CAN watchdogs start fresh
+            # right as connect() returns and live motor status/fault telemetry is populated.
+            for motor_name, motor in self.motors.items():
+                kd = float(getattr(self.config, "mit_kd", {}).get(motor_name, 2.0))
+                motor.send_mit(0.0, 0.0, 0.0, min(kd, 3.0), 0.0)
+            try:
+                self.bus.poll_feedback_once()
+            except Exception:
+                pass
+            for motor_name, motor in self.motors.items():
+                st = motor.get_state()
+                if st is not None:
+                    fault_code = int(getattr(st, "fault_code", 0))
+                    status_code = int(getattr(st, "status_code", 2))
+                    if fault_code != 0 or status_code == 0:
+                        logger.warning(
+                            "[ARM ENABLE CHECK] %s reported status_code=%d, fault_code=0x%X after enable_all()",
+                            motor_name,
+                            status_code,
+                            fault_code,
+                        )
 
     def disable_torque(self) -> None:
         """Disable torque on both the 6 arm motors and the 3 PaXini gripper servos."""
