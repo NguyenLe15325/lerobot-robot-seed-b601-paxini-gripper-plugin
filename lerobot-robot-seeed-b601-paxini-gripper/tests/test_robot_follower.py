@@ -140,6 +140,60 @@ def test_force_guard_stops_closing_on_virtual_object_and_allows_reopen() -> None
         robot.disconnect()
 
 
+def test_elastic_object_latched_force_guard_prevents_pumping_oscillation() -> None:
+    """Regression test: elastic bottle / hot-glue stick must not pump when stale req_w < object width."""
+    robot = _make_mock_robot(
+        gripper_mock_object_width_mm=45.0,
+        max_grasp_force_n=2.0,
+        max_gripper_step_mm=8.0,
+        contact_slowdown_force_n=0.3,
+        contact_min_step_mm=0.5,
+        contact_max_step_mm=1.5,
+        contact_speed_ticks_s=1500,
+        gripper_speed_ticks_s=3000,
+    )
+    robot.connect()
+    try:
+        # 1. Close onto the 45 mm elastic object with a wound-up static teleop target (10 mm).
+        for _ in range(30):
+            robot.send_action({"gripper.pos": 10.0})
+            time.sleep(0.03)
+            obs = robot.get_observation()
+            if robot.force_guard_active:
+                break
+
+        assert robot.force_guard_active is True
+        assert robot._force_guard_latched is True
+        latched_width = obs["gripper.pos"]
+        assert 39.0 <= latched_width <= 45.0
+
+        # 2. Simulate elastic relaxation: force drops below threshold (e.g. 2.0 -> 0.8 N)
+        #    while upstream lerobot-teleoperate keeps sending the same stale req_w = 10.0 mm!
+        assert robot.gripper is not None and robot.gripper.sensor is not None
+        robot.gripper.sensor.inject_forces(left_n=(0.0, 0.0, 0.8), right_n=(0.0, 0.0, 0.8))  # type: ignore[union-attr]
+
+        widths_during_hold = []
+        for _ in range(15):
+            robot.send_action({"gripper.pos": 10.0})
+            time.sleep(0.02)
+            obs_hold = robot.get_observation()
+            widths_during_hold.append(obs_hold["gripper.pos"])
+
+        # ZERO pumping: latch holds rock-steady without closing deeper!
+        assert robot._force_guard_latched is True
+        assert max(widths_during_hold) - min(widths_during_hold) < 0.5
+        assert min(widths_during_hold) >= latched_width - 0.5
+
+        # 3. Operator commands open (> latched width) -> immediately unlatches and opens!
+        robot.gripper.sensor.inject_forces(None, None)  # type: ignore[union-attr]
+        reopen = robot.send_action({"gripper.pos": 80.0})
+        assert robot._force_guard_latched is False
+        assert robot.force_guard_active is False
+        assert reopen["gripper.pos"] > latched_width + 3.0
+    finally:
+        robot.disconnect()
+
+
 def test_tactile_fault_fail_safe_disables_or_holds() -> None:
     robot = _make_mock_robot(
         on_tactile_fault="disable",

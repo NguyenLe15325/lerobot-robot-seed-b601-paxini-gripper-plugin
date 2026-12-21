@@ -156,6 +156,15 @@ class SeeedB601PaxiniFollowerConfigBase:
     max_grasp_force_n: float = 5.0
     on_tactile_fault: TactileFaultAction | None = None  # None -> use YAML ("hold" or "disable")
 
+    # Contact-aware closing feathering & anti-pumping latch (prevents limit-cycle oscillation
+    # on elastic/compliant objects like water bottles or hot-glue sticks).
+    contact_slowdown_force_n: float = 0.3
+    contact_min_step_mm: float = 0.5
+    contact_max_step_mm: float = 1.8
+    contact_speed_ticks_s: int = 450               # Must be > 0 (Feetech 0 = unrestricted max!)
+    force_guard_release_ratio: float = 0.5         # Hysteresis fraction of max_grasp_force_n
+    force_guard_overshoot_ratio: float = 1.35      # Pull back to cur_w only on sharp peak overshoot
+
     # Per-tick gripper slew caps (mirroring max_relative_target for the arm).
     max_gripper_step_mm: float | None = 8.0
     max_finger_step_deg: float | None = 12.0
@@ -201,6 +210,9 @@ class SeeedB601PaxiniFollowerBase(Robot):
         self._last_left_finger_cmd_deg: float = 0.0
         self._last_right_finger_cmd_deg: float = 0.0
         self._force_guard_active: bool = False
+        self._force_guard_latched: bool = False
+        self._force_guard_hold_mm: float | None = None
+        self._force_guard_req_anchor_mm: float | None = None
         self._tactile_fault_active: bool = False
         self._last_gripper_health_warn_t: float = 0.0
 
@@ -325,6 +337,10 @@ class SeeedB601PaxiniFollowerBase(Robot):
             raise ValueError(
                 "gripper_acc must be > 0 (0 means unrestricted max acceleration on Feetech STS)."
             )
+        if self.config.contact_speed_ticks_s <= 0:
+            raise ValueError(
+                "contact_speed_ticks_s must be > 0 (0 means unrestricted max speed on Feetech STS)."
+            )
 
     def _connect_arm_bus(self) -> None:
         if self.config.mock_arm:
@@ -427,6 +443,9 @@ class SeeedB601PaxiniFollowerBase(Robot):
             self._last_left_finger_cmd_deg = float(st.left_finger_deg)
             self._last_right_finger_cmd_deg = float(st.right_finger_deg)
             self._force_guard_active = False
+            self._force_guard_latched = False
+            self._force_guard_hold_mm = None
+            self._force_guard_req_anchor_mm = None
             self._tactile_fault_active = bool(self.config.enable_tactile and not st.tactile_healthy)
         except Exception:
             try:
@@ -927,6 +946,195 @@ class SeeedB601PaxiniFollowerBase(Robot):
         hw_ceiling = float(self.gripper.cfg.control.max_safe_force_n)
         return max(0.05, min(float(self.config.max_grasp_force_n), hw_ceiling))
 
+    def _clear_force_guard_latch(self) -> None:
+        self._force_guard_latched = False
+        self._force_guard_hold_mm = None
+        self._force_guard_req_anchor_mm = None
+        self._force_guard_active = False
+
+    def _apply_gripper_width_action(self, requested_width_mm: float) -> float:
+        """Apply jaw width with contact-aware feathering and an anti-pumping force-guard latch.
+
+        Prevents limit-cycle oscillation on elastic/compliant objects (e.g. water bottles,
+        hot-glue sticks) even when an upstream teleoperator holds a static stale closing target:
+          1. In free air (max_F < contact_slowdown_force_n), closes at normal speed/slew cap.
+          2. Once light contact is felt, feathers step size & speed down proportionally so the
+             jaws do not slam past max_grasp_force_n.
+          3. When max_grasp_force_n is reached, latches the feathered holding goal (preserving
+             the tiny PD preload instead of zeroing torque and rebounding) and refuses further
+             closing until the operator either opens wider or force drops below the hysteresis
+             release threshold AND a new closing command arrives.
+        """
+        assert self.gripper is not None
+        g_cfg = self.gripper.cfg.servos.gripper
+        req_w = max(g_cfg.soft_min_width_mm, min(g_cfg.soft_max_width_mm, float(requested_width_mm)))
+
+        if self._obs_fresh_for_action and self._last_gripper_state is not None:
+            cur_w = float(self._last_gripper_state.width_mm)
+        else:
+            cur_w = float(self.gripper.get_width_mm())
+
+        if not self.config.force_guard:
+            self._clear_force_guard_latch()
+            if self.config.max_gripper_step_mm is not None and self.config.max_gripper_step_mm > 0.0:
+                step = float(self.config.max_gripper_step_mm)
+                target_w = max(cur_w - step, min(cur_w + step, req_w))
+            else:
+                target_w = req_w
+            tick = self.gripper.set_width(
+                target_w,
+                speed=self.config.gripper_speed_ticks_s,
+                acc=self.config.gripper_acc,
+                force_guard=False,
+            )
+            applied_w = float(self.gripper.kin.tick_to_width_mm(tick))
+            self._last_gripper_cmd_mm = applied_w
+            return applied_w
+
+        eff_force_limit = self._effective_max_grasp_force_n()
+        tactile = self.gripper.get_tactile()
+        tactile_healthy = self.gripper.is_tactile_healthy(tactile)
+        max_f = float(tactile.max_normal_force_n) if tactile_healthy else 0.0
+
+        # 1. Opening wider ALWAYS unlatches and executes immediately.
+        hold_ref = (
+            max(cur_w, self._force_guard_hold_mm)
+            if (self._force_guard_latched and self._force_guard_hold_mm is not None)
+            else cur_w
+        )
+        if req_w > hold_ref + 0.3:
+            self._clear_force_guard_latch()
+            if self.config.max_gripper_step_mm is not None and self.config.max_gripper_step_mm > 0.0:
+                step = float(self.config.max_gripper_step_mm)
+                target_w = min(cur_w + step, req_w)
+            else:
+                target_w = req_w
+            tick = self.gripper.set_width(
+                target_w,
+                speed=self.config.gripper_speed_ticks_s,
+                acc=self.config.gripper_acc,
+                force_guard=True,
+                max_force_n=eff_force_limit,
+            )
+            applied_w = float(self.gripper.kin.tick_to_width_mm(tick))
+            self._last_gripper_cmd_mm = applied_w
+            return applied_w
+
+        # 2. Layer-2 tactile fault fail-safe (never bypass GripperController's hold/disable!).
+        if self.gripper.sensor is not None and not tactile_healthy:
+            self._tactile_fault_active = True
+            self._force_guard_active = True
+            if req_w < cur_w - 0.2:
+                self._force_guard_latched = False
+                tick = self.gripper.set_width(
+                    req_w,
+                    speed=self.config.gripper_speed_ticks_s,
+                    acc=self.config.gripper_acc,
+                    force_guard=True,
+                    max_force_n=eff_force_limit,
+                )
+                applied_w = float(self.gripper.kin.tick_to_width_mm(tick))
+                self._last_gripper_cmd_mm = applied_w
+                return applied_w
+            return cur_w
+
+        # 3. Handle existing force-guard latch (anti-pumping hysteresis).
+        if self._force_guard_latched:
+            release_thresh = eff_force_limit * float(self.config.force_guard_release_ratio)
+            force_released = max_f < release_thresh
+            new_close_intent = (
+                self._force_guard_req_anchor_mm is not None
+                and req_w < self._force_guard_req_anchor_mm - 0.5
+            )
+            if force_released and new_close_intent:
+                self._clear_force_guard_latch()
+            else:
+                # Track minimum requested width while latched so stale windup cannot re-trigger
+                # closing later if an elastic object relaxes below release_thresh.
+                if self._force_guard_req_anchor_mm is None or req_w < self._force_guard_req_anchor_mm:
+                    self._force_guard_req_anchor_mm = req_w
+                self._force_guard_active = True
+
+                # Only pull back to cur_w on sharp peak force overshoot; otherwise keep the
+                # existing servo holding goal so elastic preload is preserved without rebound.
+                overshoot_thresh = eff_force_limit * float(self.config.force_guard_overshoot_ratio)
+                if max_f >= overshoot_thresh:
+                    tick = self.gripper.set_width(
+                        cur_w,
+                        speed=int(self.config.contact_speed_ticks_s),
+                        acc=self.config.gripper_acc,
+                        force_guard=False,
+                    )
+                    hold_w = float(self.gripper.kin.tick_to_width_mm(tick))
+                    self._force_guard_hold_mm = hold_w
+                    self._last_gripper_cmd_mm = hold_w
+                    return hold_w
+
+                return float(self._force_guard_hold_mm if self._force_guard_hold_mm is not None else cur_w)
+
+        # 4. Not latched: check if closing has just reached max_grasp_force_n.
+        closing = req_w < cur_w - 0.2
+        if closing and max_f >= eff_force_limit:
+            self._force_guard_latched = True
+            self._force_guard_req_anchor_mm = req_w
+            self._force_guard_active = True
+
+            overshoot_thresh = eff_force_limit * float(self.config.force_guard_overshoot_ratio)
+            deep_goal_queued = self._last_gripper_cmd_mm < cur_w - 1.2
+            if max_f >= overshoot_thresh or deep_goal_queued:
+                tick = self.gripper.set_width(
+                    cur_w,
+                    speed=int(self.config.contact_speed_ticks_s),
+                    acc=self.config.gripper_acc,
+                    force_guard=False,
+                )
+                hold_w = float(self.gripper.kin.tick_to_width_mm(tick))
+            else:
+                # Feathered gently into contact: preserve the tiny (<= 1.2 mm) holding preload.
+                hold_w = float(max(cur_w - 1.2, min(self._last_gripper_cmd_mm, cur_w)))
+
+            self._force_guard_hold_mm = hold_w
+            self._last_gripper_cmd_mm = hold_w
+            return hold_w
+
+        # 5. Closing (below force limit) or stationary hold: apply contact-aware feathering.
+        cmd_speed = self.config.gripper_speed_ticks_s
+        if closing and max_f >= float(self.config.contact_slowdown_force_n):
+            span = max(eff_force_limit - float(self.config.contact_slowdown_force_n), 1e-6)
+            margin = max(0.0, min(1.0, (eff_force_limit - max_f) / span))
+            step = float(self.config.contact_min_step_mm) + margin * (
+                float(self.config.contact_max_step_mm) - float(self.config.contact_min_step_mm)
+            )
+            if self.config.max_gripper_step_mm is not None and self.config.max_gripper_step_mm > 0.0:
+                step = min(step, float(self.config.max_gripper_step_mm))
+            target_w = max(cur_w - step, req_w)
+            contact_spd = int(self.config.contact_speed_ticks_s)
+            cmd_speed = min(contact_spd, int(cmd_speed)) if cmd_speed is not None else contact_spd
+        elif self.config.max_gripper_step_mm is not None and self.config.max_gripper_step_mm > 0.0:
+            step = float(self.config.max_gripper_step_mm)
+            target_w = max(cur_w - step, min(cur_w + step, req_w))
+        else:
+            target_w = req_w
+
+        tick = self.gripper.set_width(
+            target_w,
+            speed=cmd_speed,
+            acc=self.config.gripper_acc,
+            force_guard=True,
+            max_force_n=eff_force_limit,
+        )
+        applied_w = float(self.gripper.kin.tick_to_width_mm(tick))
+        if closing and applied_w > target_w + 0.5:
+            # Clamped inside GripperController (e.g., emergency STS3250 jam) -> latch cleanly too.
+            self._force_guard_latched = True
+            self._force_guard_hold_mm = applied_w
+            self._force_guard_req_anchor_mm = req_w
+            self._force_guard_active = True
+        else:
+            self._force_guard_active = False
+        self._last_gripper_cmd_mm = applied_w
+        return applied_w
+
     def send_action(self, action: RobotAction) -> RobotAction:
         """Send 6-DOF arm action (CAN MIT) and 3-DOF PaXini gripper action (FE-URT-1 with force guard)."""
         if not self.is_connected or self.gripper is None:
@@ -1001,43 +1209,9 @@ class SeeedB601PaxiniFollowerBase(Robot):
         has_right = RIGHT_FINGER_KEY in action
 
         if has_width:
-            g_cfg = self.gripper.cfg.servos.gripper
-            req_w = float(action[GRIPPER_WIDTH_KEY])
-            req_w = max(g_cfg.soft_min_width_mm, min(g_cfg.soft_max_width_mm, req_w))
-
-            if self._obs_fresh_for_action and self._last_gripper_state is not None:
-                cur_w = float(self._last_gripper_state.width_mm)
-            else:
-                cur_w = float(self.gripper.get_width_mm())
-            if self.config.max_gripper_step_mm is not None and self.config.max_gripper_step_mm > 0.0:
-                step = float(self.config.max_gripper_step_mm)
-                target_w = max(cur_w - step, min(cur_w + step, req_w))
-            else:
-                target_w = req_w
-
-            eff_force_limit = self._effective_max_grasp_force_n()
-            applied_tick = self.gripper.set_width(
-                target_w,
-                speed=self.config.gripper_speed_ticks_s,
-                acc=self.config.gripper_acc,
-                force_guard=self.config.force_guard,
-                max_force_n=eff_force_limit,
+            applied_action[GRIPPER_WIDTH_KEY] = self._apply_gripper_width_action(
+                float(action[GRIPPER_WIDTH_KEY])
             )
-            applied_w = float(self.gripper.kin.tick_to_width_mm(applied_tick))
-            closing = target_w < cur_w - 0.3
-            opening = req_w > cur_w + 0.3
-            at_force_limit = (
-                self.config.force_guard
-                and self.gripper.is_tactile_healthy()
-                and self.gripper.get_tactile().max_normal_force_n >= eff_force_limit
-            )
-            self._force_guard_active = bool(
-                self.config.force_guard
-                and not opening
-                and ((closing and applied_w > target_w + 0.5) or at_force_limit)
-            )
-            self._last_gripper_cmd_mm = applied_w
-            applied_action[GRIPPER_WIDTH_KEY] = applied_w
 
         if has_left or has_right:
             lf_cfg = self.gripper.cfg.servos.left_finger
