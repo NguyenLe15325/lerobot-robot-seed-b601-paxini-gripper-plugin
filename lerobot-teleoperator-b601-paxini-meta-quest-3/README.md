@@ -1,0 +1,74 @@
+# LeRobot Teleoperator: Meta Quest 3 WebXR for Seeed reBot B601 RS + PaXini Tactile Gripper v2.0.0
+
+Standalone LeRobot `Teleoperator` plugin (`b601_paxini_meta_quest_3`) for **9-DOF** teleoperation of the **Seeed reBot Arm B601 RS** equipped with the **PaXini Tactile Gripper v2.0.0** over **WebXR Passthrough AR**, with **Pinocchio** inverse kinematics targeting the true tactile pinch center (`gripper_tcp_link`) and live **MeshCat** 10-joint 3D visual preview.
+
+## Features
+
+- **Drop-in LeRobot plugin (`b601_paxini_meta_quest_3`)**: Subclasses `lerobot.teleoperators.Teleoperator` and registers via `@TeleoperatorConfig.register_subclass("b601_paxini_meta_quest_3")`, coexisting cleanly alongside stock `meta_quest_3`.
+- **9-DOF Action Space matching `seeed_b601_rs_paxini_follower`**:
+  - 6 arm joints (follower degrees): `shoulder_pan.pos` .. `wrist_roll.pos`
+  - 3 PaXini gripper joints: `gripper.pos` (`0.0–102.0 mm`), `left_finger.pos` (`-88.0..+88.0 deg`), `right_finger.pos` (`-88.0..+88.0 deg`)
+- **Combined B601-RS + PaXini v2.0.0 URDF & MeshCat 3D Preview**: Pivots 6-DOF rotations accurately around `gripper_tcp_link` (`152.95 mm` from the `2-M7-STATOR` flange) and animates arm + opposing jaw sliders + `±90°` rotating tactile fingers in real time.
+- **Zero-Jump Startup Sync**: Starts at exact hardware neutral (`arm = [0..0]°`, `gripper = 102.0 mm` open, `fingers = 0.0°`) matching `SeeedB601RSPaxiniFollower.connect()`.
+- **Industrial Teleop Ergonomics**:
+  - Default `joystick_precision` profile: Thumbstick Y = jaws, Thumbstick X = synchronized finger roll (with dominant-axis anti-crosstalk), Index Trigger hold = `0.35×` precision snail mode (with discontinuity-free re-anchoring!), double-tap B/Y = smooth finger recenter.
+  - Optional `trigger_jaws` profile: Index Trigger = analog jaw width, Thumbstick Y = sync finger roll, Thumbstick X = differential finger roll.
+  - `send_feedback()` anti-windup clamp + live WebXR tactile force HUD + controller haptic pulse on tactile contact / force guard.
+
+## Controls (Meta Quest 3 Single Controller — Default `joystick_precision`)
+
+| Control | Function |
+| --- | --- |
+| **Grip (Squeeze)** | **Deadman clutch** — hold to track 6-DOF arm motion; release to freeze & reposition hand |
+| **Thumbstick Up / Down (Y)** | **Continuous jaw opening / closing** (`0–102 mm`); release stick to hold exact width |
+| **Thumbstick Left / Right (X)** | **Continuous in-hand finger roll** (`±88°`, synchronized `L == R`); release stick to hold exact angle |
+| **Index Trigger (Hold)** | **Precision ("Snail") Mode** — smoothly scales arm, jaw, and finger speed to `0.35×` for delicate tactile work |
+| **Click Thumbstick** | **Align / Lock Forward (`+X`)** to controller pointer (headset-independent) |
+| **A (Right) / X (Left)** | **Smooth Home Return** — arm → `0°`, fingers → `0°` (keeps jaw width by default so held objects aren't dropped) |
+| **B (Right) / Y (Left)** | Single tap: toggle orientation lock (position-only arm) · **Double-tap**: smoothly center fingers to `0°` |
+
+## Installation
+
+```bash
+# Activate your LeRobot environment, then install this plugin:
+pip install -e ./lerobot-teleoperator-b601-paxini-meta-quest-3 --no-deps
+```
+
+*(Omit `--no-deps` if your environment does not already have `lerobot`, `pin`, `meshcat`, `websockets`, `cryptography`, `scipy`, and `numpy` installed.)*
+
+## Standalone Simulation & End-to-End Mock Testing (No Hardware Required)
+
+```bash
+# 1. Dry-run trajectory (Pinocchio IK + MeshCat 3D preview of B601-RS + PaXini v2)
+python scripts/test_teleop_sim.py --mock figure8
+
+# 2. Full end-to-end closed-loop mock test (Teleop <-> Mock Robot with 45 mm virtual tactile object & force guard)
+python scripts/test_teleop_sim.py --mock figure8 --with-mock-robot
+
+# 3. Live Meta Quest 3 over Wi-Fi (HTTPS + Passthrough AR)
+python scripts/test_teleop_sim.py --hand right
+
+# 4. Live Meta Quest 3 over USB-C (adb reverse, no SSL warning)
+adb reverse tcp:8443 tcp:8443
+python scripts/test_teleop_sim.py --no-ssl --hand right
+```
+
+## Usage with LeRobot & Physical B601-RS + PaXini v2
+
+```bash
+lerobot-teleoperate \
+  --teleop.type=b601_paxini_meta_quest_3 \
+  --teleop.id=quest3_leader \
+  --robot.type=seeed_b601_rs_paxini_follower \
+  --robot.id=b601_rs_paxini \
+  --robot.port=can0 \
+  --robot.can_adapter=socketcan \
+  --robot.max_relative_target=5.0 \
+  --robot.gravity_compensation=true
+```
+
+## Running Tests
+
+```bash
+pytest tests/ -v
+```

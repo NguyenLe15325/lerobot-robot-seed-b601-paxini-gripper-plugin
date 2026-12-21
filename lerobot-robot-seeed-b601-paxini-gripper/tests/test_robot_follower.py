@@ -1,0 +1,227 @@
+"""Unit & integration tests for SeeedB601RSPaxiniFollower (offline mock mode)."""
+
+from __future__ import annotations
+
+import math
+import time
+
+import numpy as np
+import pytest
+from lerobot.robots.config import RobotConfig
+from lerobot.robots.utils import make_robot_from_config
+
+from lerobot_robot_seeed_b601_paxini_gripper import (
+    SeeedB601RSPaxiniFollower,
+    SeeedB601RSPaxiniFollowerConfig,
+    TactileImageRenderer,
+)
+from lerobot_robot_seeed_b601_paxini_gripper.seeed_b601_paxini_follower import (
+    ARM_JOINT_NAMES,
+    TACTILE_COP_KEYS,
+    TACTILE_WRENCH_KEYS,
+)
+
+
+def _make_mock_robot(**overrides) -> SeeedB601RSPaxiniFollower:
+    defaults = dict(
+        id="test_rs_paxini",
+        mock_arm=True,
+        gripper_mock=True,
+        gripper_mock_object_width_mm=45.0,
+        home_gripper_on_connect=True,
+        startup_gripper_width_mm=102.0,
+        startup_gripper_speed_ticks_s=2000,
+    )
+    defaults.update(overrides)
+    cfg = SeeedB601RSPaxiniFollowerConfig(**defaults)
+    return SeeedB601RSPaxiniFollower(cfg)
+
+
+def test_lerobot_robot_registration_and_action_schema() -> None:
+    assert RobotConfig.get_choice_name(SeeedB601RSPaxiniFollowerConfig) == "seeed_b601_rs_paxini_follower"
+    cfg = SeeedB601RSPaxiniFollowerConfig(id="reg_test", mock_arm=True, gripper_mock=True)
+    robot = make_robot_from_config(cfg)
+    assert isinstance(robot, SeeedB601RSPaxiniFollower)
+    # 6 RS arm motors only (stock Motor 7 removed) + 3 PaXini gripper DOFs = 9-DOF action space.
+    assert set(robot.motor_names) == set(ARM_JOINT_NAMES)
+    assert "gripper" not in robot.motor_names
+    assert set(robot.action_features.keys()) == {
+        *(f"{m}.pos" for m in ARM_JOINT_NAMES),
+        "gripper.pos",
+        "left_finger.pos",
+        "right_finger.pos",
+    }
+
+
+def test_switchable_observation_features_match_get_observation() -> None:
+    # Default: 9-DOF state + 18 tactile wrench floats.
+    robot_default = _make_mock_robot()
+    robot_default.connect()
+    try:
+        obs = robot_default.get_observation()
+        assert set(obs.keys()) == set(robot_default.observation_features.keys())
+        assert len(obs) == 9 + 18
+        for k in TACTILE_WRENCH_KEYS:
+            assert isinstance(obs[k], float)
+        assert robot_default.last_gripper_state is not None
+        assert robot_default.last_gripper_state.tactile.left.taxels_n.shape == (239, 3)
+    finally:
+        robot_default.disconnect()
+
+    # Full switchable mode: wrenches (base frame) + CoP + (64,32,3) tactile images + arm vel/torque.
+    robot_full = _make_mock_robot(
+        tactile_wrench_frame="base",
+        include_tactile_cop=True,
+        include_tactile_images=True,
+        tactile_image_encoding="heatmap",
+        include_arm_vel_torque=True,
+    )
+    robot_full.connect()
+    try:
+        obs = robot_full.get_observation()
+        assert set(obs.keys()) == set(robot_full.observation_features.keys())
+        for k in TACTILE_COP_KEYS:
+            assert k in obs
+        assert obs["tactile_healthy"] == 1.0
+        assert obs["tactile_left_img"].shape == (64, 32, 3)
+        assert obs["tactile_left_img"].dtype == np.uint8
+        assert obs["tactile_right_img"].shape == (64, 32, 3)
+        assert "shoulder_pan.vel" in obs and "shoulder_pan.torque" in obs
+    finally:
+        robot_full.disconnect()
+
+
+def test_startup_auto_home_and_zero_baseline_tare() -> None:
+    robot = _make_mock_robot(
+        startup_gripper_width_mm=102.0,
+        home_gripper_on_connect=True,
+        tare_tactile_on_connect=True,
+    )
+    robot.connect()
+    try:
+        obs = robot.get_observation()
+        assert abs(obs["gripper.pos"] - 102.0) <= 1.5
+        assert abs(obs["left_finger.pos"]) <= 1.5
+        assert abs(obs["right_finger.pos"]) <= 1.5
+        # Pads are wide open in free air during startup tare -> zero normal force.
+        assert abs(obs["tactile_left_fz"]) < 0.05
+        assert abs(obs["tactile_right_fz"]) < 0.05
+    finally:
+        robot.disconnect()
+
+
+def test_force_guard_stops_closing_on_virtual_object_and_allows_reopen() -> None:
+    robot = _make_mock_robot(
+        gripper_mock_object_width_mm=45.0,
+        max_grasp_force_n=2.0,
+        max_gripper_step_mm=None,
+        gripper_speed_ticks_s=3000,
+    )
+    robot.connect()
+    try:
+        # Close smoothly onto the 45 mm virtual object (0.8 N/mm stiffness -> 2.0 N at ~42.5 mm).
+        # At 3000 ticks/s (~115 mm/s), closing 102 -> 42 mm takes ~0.52 s.
+        for _ in range(18):
+            applied = robot.send_action({"gripper.pos": 10.0})
+            time.sleep(0.05)
+            obs = robot.get_observation()
+
+        # Force guard must have halted closing near the virtual object (~42 mm), never crushing to 10 mm!
+        assert robot.force_guard_active is True
+        assert obs["gripper.pos"] > 38.0
+        assert applied["gripper.pos"] > 38.0
+        assert max(obs["tactile_left_fz"], obs["tactile_right_fz"]) >= 1.5
+
+        # Opening wider MUST always be allowed immediately even while force is at limit!
+        reopen = robot.send_action({"gripper.pos": 90.0})
+        assert reopen["gripper.pos"] > 85.0
+        assert robot.force_guard_active is False
+    finally:
+        robot.disconnect()
+
+
+def test_tactile_fault_fail_safe_disables_or_holds() -> None:
+    robot = _make_mock_robot(
+        on_tactile_fault="disable",
+        max_gripper_step_mm=None,
+    )
+    robot.connect()
+    try:
+        assert robot.gripper is not None
+        assert robot.gripper.torque_enabled is True
+        # Simulate tactile sensor unplugging / going stale.
+        robot.gripper.sensor.set_stale(True)  # type: ignore[union-attr]
+        robot.send_action({"gripper.pos": 40.0})
+        # Layer-2 fail-safe must disable Feetech torque instead of blindly squeezing!
+        assert robot.gripper.torque_enabled is False
+    finally:
+        robot.disconnect()
+
+
+def test_safety_validation_and_slew_limits() -> None:
+    # Speed=0 or acc=0 must be rejected (unrestricted max on Feetech STS).
+    bad_robot = _make_mock_robot(startup_gripper_speed_ticks_s=0)
+    with pytest.raises(ValueError, match="startup_gripper_speed_ticks_s"):
+        bad_robot.connect()
+
+    # Slew caps + hardware force ceiling clamp (<= 8.0 N).
+    robot = _make_mock_robot(
+        max_grasp_force_n=99.0,
+        max_gripper_step_mm=5.0,
+        max_finger_step_deg=10.0,
+    )
+    robot.connect()
+    try:
+        assert robot._effective_max_grasp_force_n() <= 8.0
+        applied = robot.send_action(
+            {"gripper.pos": 0.0, "left_finger.pos": 80.0, "right_finger.pos": -80.0}
+        )
+        # Must be capped within 1 slew step of startup (102 mm, 0 deg).
+        assert applied["gripper.pos"] >= 95.0
+        assert abs(applied["left_finger.pos"]) <= 11.0
+        assert abs(applied["right_finger.pos"]) <= 11.0
+    finally:
+        robot.disconnect()
+
+
+def test_gravity_compensation_pairs_6_arm_joints_on_10dof_urdf() -> None:
+    robot = _make_mock_robot(gravity_compensation=True)
+    robot.connect()
+    try:
+        assert robot._gravity_arm_pairing is not None
+        assert len(robot._gravity_arm_pairing) == 6
+        assert len(robot._gravity_gripper_qidx) == 4
+
+        # Move arm to a lifted horizontal configuration and verify gravity feedforward is non-zero & finite.
+        robot.motors["shoulder_lift"].state.pos = math.radians(60.0)
+        robot.motors["elbow_flex"].state.pos = math.radians(45.0)
+        tau = robot._gravity_feedforward()
+        assert set(tau.keys()) == set(ARM_JOINT_NAMES)
+        assert all(math.isfinite(v) for v in tau.values())
+        assert abs(tau["shoulder_lift"]) > 0.5
+        assert abs(tau["elbow_flex"]) > 0.1
+    finally:
+        robot.disconnect()
+
+
+def test_overheat_protection_and_tactile_renderer() -> None:
+    renderer_rgb = TactileImageRenderer(height=64, width=32, encoding="rgb_force")
+    renderer_heat = TactileImageRenderer(height=64, width=32, encoding="heatmap")
+    taxels = np.zeros((239, 3), dtype=np.float32)
+    taxels[115:125, 2] = 0.4
+    img_rgb = renderer_rgb.render(taxels)
+    img_heat = renderer_heat.render(taxels)
+    assert img_rgb.shape == (64, 32, 3) and img_rgb.dtype == np.uint8
+    assert img_heat.shape == (64, 32, 3) and img_heat.dtype == np.uint8
+    assert int(img_rgb[:, :, 2].max()) > 100
+    assert int(img_heat.max()) > 100
+
+    robot = _make_mock_robot()
+    robot.connect()
+    try:
+        robot.motors["shoulder_lift"].state.t_mos = 130.0  # Exceeds RS 125C overheat threshold
+        with pytest.raises(KeyboardInterrupt, match="Overheat"):
+            robot.send_action({"shoulder_lift.pos": 10.0})
+    finally:
+        robot._emergency_disable_requested = True
+        robot.disconnect()

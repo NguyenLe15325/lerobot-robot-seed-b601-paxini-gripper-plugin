@@ -1,0 +1,1152 @@
+"""Base LeRobot Robot implementation for Seeed reBot B601 (6-DOF) + PaXini Tactile Gripper v2.0.0."""
+
+from __future__ import annotations
+
+import logging
+import math
+import time
+from dataclasses import dataclass, field
+from functools import cached_property
+from typing import Any, Literal
+
+import numpy as np
+from lerobot.cameras import CameraConfig
+from lerobot.cameras.utils import make_cameras_from_configs
+from lerobot.motors import MotorCalibration
+from lerobot.processor import RobotAction, RobotObservation
+from lerobot.robots.robot import Robot
+from lerobot.robots.utils import ensure_safe_goal_position
+from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
+from paxini_gripper.config import load_config as load_paxini_config
+from paxini_gripper.controller import GripperController, GripperState
+from paxini_gripper.drivers.paxini_sensor import PaxiniHighSpeedSensor
+
+from .gravity import compute_generalized_gravity, load_dynamics_model
+from .mock_motorbridge import MockMotorBridgeController
+from .tactile_image import TactileImageEncoding, TactileImageRenderer
+
+logger = logging.getLogger(__name__)
+
+TactileWrenchFrame = Literal["pad", "base"]
+TactileFaultAction = Literal["hold", "disable"]
+
+ARM_JOINT_NAMES: tuple[str, ...] = (
+    "shoulder_pan",
+    "shoulder_lift",
+    "elbow_flex",
+    "wrist_flex",
+    "wrist_yaw",
+    "wrist_roll",
+)
+
+URDF_ARM_JOINT_NAMES: tuple[str, ...] = (
+    "joint1",
+    "joint2",
+    "joint3",
+    "joint4",
+    "joint5",
+    "joint6",
+)
+
+GRIPPER_WIDTH_KEY = "gripper.pos"
+LEFT_FINGER_KEY = "left_finger.pos"
+RIGHT_FINGER_KEY = "right_finger.pos"
+GRIPPER_ACTION_KEYS: tuple[str, ...] = (
+    GRIPPER_WIDTH_KEY,
+    LEFT_FINGER_KEY,
+    RIGHT_FINGER_KEY,
+)
+
+TACTILE_WRENCH_KEYS: tuple[str, ...] = (
+    "tactile_left_fx",
+    "tactile_left_fy",
+    "tactile_left_fz",
+    "tactile_left_tx",
+    "tactile_left_ty",
+    "tactile_left_tz",
+    "tactile_right_fx",
+    "tactile_right_fy",
+    "tactile_right_fz",
+    "tactile_right_tx",
+    "tactile_right_ty",
+    "tactile_right_tz",
+    "tactile_tcp_fx",
+    "tactile_tcp_fy",
+    "tactile_tcp_fz",
+    "tactile_tcp_tx",
+    "tactile_tcp_ty",
+    "tactile_tcp_tz",
+)
+
+TACTILE_COP_KEYS: tuple[str, ...] = (
+    "tactile_left_cop_x",
+    "tactile_left_cop_y",
+    "tactile_left_cop_z",
+    "tactile_right_cop_x",
+    "tactile_right_cop_y",
+    "tactile_right_cop_z",
+    "tactile_healthy",
+)
+
+LONG_TIMEOUT_SEC = 0.1
+MEDIUM_TIMEOUT_SEC = 0.01
+
+
+def _looks_like_serial_port(port: str) -> bool:
+    p = port.strip().lower()
+    return p.startswith("com") or p.startswith("/dev/tty") or p.startswith("/dev/cu.")
+
+
+@dataclass
+class SeeedB601PaxiniFollowerConfigBase:
+    """Base configuration for a 6-DOF Seeed reBot B601 arm + 3-DOF PaXini Tactile Gripper v2.0.0."""
+
+    # CAN interface for the 6 arm joints (e.g., "can0" for SocketCAN).
+    port: str = "can0"
+    can_adapter: str = "socketcan"
+    dm_serial_baud: int = 921600
+
+    # Full offline mock mode for the 6-DOF arm (no CAN adapter required).
+    mock_arm: bool = False
+
+    disable_torque_on_disconnect: bool = True
+
+    # Max relative step for arm joints in degrees (safety slew cap).
+    max_relative_target: float | dict[str, float] | None = None
+
+    cameras: dict[str, CameraConfig] = field(default_factory=dict)
+
+    # 6 arm motors ONLY (stock Motor 7 is physically replaced by PaXini Tactile Gripper v2.0.0).
+    motor_can_ids: dict[str, tuple[int, int]] = field(default_factory=dict)
+    joint_limits: dict[str, tuple[float, float]] = field(default_factory=dict)
+    joint_directions: dict[str, float] = field(default_factory=dict)
+    pos_vel_velocity: float | list[float] = field(default_factory=list)
+
+    # Gravity-compensation feedforward added to MIT tau for the 6 RS arm joints.
+    gravity_compensation: bool = False
+    gravity_urdf_path: str | None = None
+
+    # RobStride / arm motor MOS temperature protection thresholds (deg C).
+    temp_alarm_threshold_c: float = 80.0
+    temp_overheat_threshold_c: float = 100.0
+    temp_emergency_disable_threshold_c: float = 135.0
+
+    # --- PaXini Tactile Gripper v2.0.0 configuration ---
+    gripper_config_path: str | None = None
+    gripper_servo_port: str | None = None      # None -> use YAML ("auto")
+    gripper_tactile_port: str | None = None    # None -> use YAML ("auto")
+    gripper_mock: bool = False
+    gripper_mock_object_width_mm: float | None = 45.0
+
+    enable_tactile: bool = True
+    tare_tactile_on_connect: bool = True
+    tactile_tare_warn_threshold_n: float = 0.8
+
+    # Safe startup homing: open jaws first -> center fingers to 0 deg -> tare tactile in free air.
+    home_gripper_on_connect: bool = True
+    startup_gripper_width_mm: float = 102.0
+    startup_gripper_speed_ticks_s: int = 600   # Must be > 0 (Feetech 0 = unrestricted max!)
+
+    # Optional runtime Feetech servo motion overrides (must be > 0 if specified).
+    gripper_speed_ticks_s: int | None = None
+    gripper_acc: int | None = None
+
+    # Tactile fail-safe force guard on closing moves (hard-clamped <= hardware 8.0 N ceiling).
+    force_guard: bool = True
+    max_grasp_force_n: float = 5.0
+    on_tactile_fault: TactileFaultAction | None = None  # None -> use YAML ("hold" or "disable")
+
+    # Per-tick gripper slew caps (mirroring max_relative_target for the arm).
+    max_gripper_step_mm: float | None = 8.0
+    max_finger_step_deg: float | None = 12.0
+
+    # Feetech servo thermal & voltage monitoring thresholds (throttled warnings).
+    gripper_temp_warn_c: float = 60.0
+    gripper_min_voltage_v: float = 9.0
+    gripper_max_voltage_v: float = 13.5
+
+    # Disconnect behavior: keep held payload safe by default (do not unexpectedly drop).
+    open_gripper_on_disconnect: bool = False
+    reset_fingers_on_disconnect: bool = True
+    disconnect_contact_threshold_n: float = 0.5
+
+    # --- Switchable LeRobot observation space ---
+    include_tactile_wrench: bool = True
+    tactile_wrench_frame: TactileWrenchFrame = "pad"
+    include_tactile_cop: bool = False
+    include_tactile_images: bool = False
+    tactile_image_height: int = 64
+    tactile_image_width: int = 32
+    tactile_image_encoding: TactileImageEncoding = "rgb_force"
+    tactile_image_max_force_n: float = 0.5
+    include_arm_vel_torque: bool = False
+
+
+class SeeedB601PaxiniFollowerBase(Robot):
+    """Base Robot class composing the 6-DOF Seeed B601 arm and 3-DOF PaXini Tactile Gripper v2.0.0."""
+
+    motor_type: str = ""
+
+    def __init__(self, config: SeeedB601PaxiniFollowerConfigBase) -> None:
+        super().__init__(config)
+        self.config = config
+        self.bus: Any = None
+        self.motors: dict[str, Any] = {}
+        self.motor_names: list[str] = list(config.motor_can_ids.keys())
+
+        self.gripper: GripperController | None = None
+        self._last_gripper_state: GripperState | None = None
+        self._obs_fresh_for_action: bool = False
+        self._last_gripper_cmd_mm: float = float(config.startup_gripper_width_mm)
+        self._last_left_finger_cmd_deg: float = 0.0
+        self._last_right_finger_cmd_deg: float = 0.0
+        self._force_guard_active: bool = False
+        self._tactile_fault_active: bool = False
+        self._last_gripper_health_warn_t: float = 0.0
+
+        self._in_safe_zero = False
+        self._emergency_disable_requested = False
+        self._skip_safe_zero_on_disconnect = False
+
+        # Joint-name -> URDF q_idx mapping for gravity compensation.
+        self._gravity_arm_pairing: dict[str, int] | None = None
+        self._gravity_gripper_qidx: dict[str, int] = {}
+
+        # Optional fast 2D tactile image renderer.
+        self._tactile_renderer: TactileImageRenderer | None = (
+            TactileImageRenderer(
+                height=config.tactile_image_height,
+                width=config.tactile_image_width,
+                encoding=config.tactile_image_encoding,
+                max_force_n=config.tactile_image_max_force_n,
+            )
+            if config.include_tactile_images
+            else None
+        )
+
+        self.cameras = make_cameras_from_configs(config.cameras)
+
+    # ------------------------------------------------------------------
+    # Properties & LeRobot Feature Schema
+    # ------------------------------------------------------------------
+    @property
+    def _arm_action_ft(self) -> dict[str, type]:
+        return {f"{motor}.pos": float for motor in self.motor_names}
+
+    @property
+    def _gripper_action_ft(self) -> dict[str, type]:
+        return {key: float for key in GRIPPER_ACTION_KEYS}
+
+    @property
+    def _motors_obs_ft(self) -> dict[str, type]:
+        features: dict[str, type] = {}
+        for motor in self.motor_names:
+            features[f"{motor}.pos"] = float
+            if self.config.include_arm_vel_torque:
+                features[f"{motor}.vel"] = float
+                features[f"{motor}.torque"] = float
+        for key in GRIPPER_ACTION_KEYS:
+            features[key] = float
+        return features
+
+    @property
+    def _tactile_obs_ft(self) -> dict[str, type | tuple[int, int, int]]:
+        features: dict[str, type | tuple[int, int, int]] = {}
+        if self.config.include_tactile_wrench:
+            for key in TACTILE_WRENCH_KEYS:
+                features[key] = float
+        if self.config.include_tactile_cop:
+            for key in TACTILE_COP_KEYS:
+                features[key] = float
+        if self.config.include_tactile_images:
+            img_shape = (self.config.tactile_image_height, self.config.tactile_image_width, 3)
+            features["tactile_left_img"] = img_shape
+            features["tactile_right_img"] = img_shape
+        return features
+
+    @property
+    def _cameras_ft(self) -> dict[str, tuple[int, int, int]]:
+        return {
+            cam: (self.config.cameras[cam].height, self.config.cameras[cam].width, 3)
+            for cam in self.cameras
+        }
+
+    @cached_property
+    def observation_features(self) -> dict[str, type | tuple]:
+        return {**self._motors_obs_ft, **self._tactile_obs_ft, **self._cameras_ft}
+
+    @cached_property
+    def action_features(self) -> dict[str, type]:
+        return {**self._arm_action_ft, **self._gripper_action_ft}
+
+    @property
+    def is_connected(self) -> bool:
+        return (
+            self.bus is not None
+            and self.gripper is not None
+            and all(cam.is_connected for cam in self.cameras.values())
+        )
+
+    @property
+    def is_calibrated(self) -> bool:
+        return bool(self.calibration)
+
+    @property
+    def last_gripper_state(self) -> GripperState | None:
+        """Most recent full PaXini GripperState (including lossless 239x3 taxels & servo telemetry)."""
+        return self._last_gripper_state
+
+    @property
+    def force_guard_active(self) -> bool:
+        """True if the most recent jaw closing command was clamped by tactile force/jam protection."""
+        return self._force_guard_active
+
+    @property
+    def tactile_fault_active(self) -> bool:
+        """True if tactile sensors are unhealthy/disconnected while enabled."""
+        return self._tactile_fault_active
+
+    def _add_motors_to_bus(self) -> None:
+        raise NotImplementedError
+
+    # ------------------------------------------------------------------
+    # Connection, Calibration & Gripper Safe Startup
+    # ------------------------------------------------------------------
+    def _validate_gripper_runtime_settings(self) -> None:
+        if self.config.startup_gripper_speed_ticks_s <= 0:
+            raise ValueError(
+                "startup_gripper_speed_ticks_s must be > 0 (0 means unrestricted max speed on Feetech STS)."
+            )
+        if self.config.gripper_speed_ticks_s is not None and self.config.gripper_speed_ticks_s <= 0:
+            raise ValueError(
+                "gripper_speed_ticks_s must be > 0 (0 means unrestricted max speed on Feetech STS)."
+            )
+        if self.config.gripper_acc is not None and self.config.gripper_acc <= 0:
+            raise ValueError(
+                "gripper_acc must be > 0 (0 means unrestricted max acceleration on Feetech STS)."
+            )
+
+    def _connect_arm_bus(self) -> None:
+        if self.config.mock_arm:
+            logger.info("Connecting MOCK 6-DOF B601 arm bus (no physical CAN adapter)...")
+            self.bus = MockMotorBridgeController(channel=self.config.port)
+        else:
+            from motorbridge import Controller as MotorBridgeController
+
+            logger.info("Connecting arm on %s (adapter=%s)...", self.config.port, self.config.can_adapter)
+            if self.config.can_adapter == "damiao":
+                self.bus = MotorBridgeController.from_dm_serial(
+                    serial_port=self.config.port,
+                    baud=self.config.dm_serial_baud,
+                )
+            elif self.config.can_adapter == "robstride":
+                raise NotImplementedError(
+                    "RobStride dedicated USB-to-CAN adapter is not yet supported in motorbridge Python SDK."
+                )
+            else:
+                self.bus = MotorBridgeController(channel=self.config.port)
+
+        self._add_motors_to_bus()
+
+    def _connect_gripper(self, *, enable_torque: bool, run_home_and_tare: bool) -> None:
+        self._validate_gripper_runtime_settings()
+
+        g_cfg = load_paxini_config(self.config.gripper_config_path)
+        if self.config.gripper_servo_port is not None:
+            g_cfg.servos.port = self.config.gripper_servo_port
+        if self.config.gripper_tactile_port is not None:
+            g_cfg.tactile.port = self.config.gripper_tactile_port
+        if self.config.on_tactile_fault is not None:
+            g_cfg.control.on_tactile_fault = self.config.on_tactile_fault
+
+        # Defer tactile tare until AFTER opening jaws & centering fingers so pads are untouched.
+        g_cfg.tactile.tare_on_connect = False
+        g_cfg.validate()
+
+        ctrl = GripperController(
+            config=g_cfg,
+            mock=self.config.gripper_mock,
+            enable_tactile=self.config.enable_tactile,
+            enable_torque_on_connect=enable_torque,
+            mock_object_width_mm=self.config.gripper_mock_object_width_mm,
+        )
+
+        # Protect serial CAN bridges from PaXini USB auto-discovery probing.
+        if (
+            not self.config.mock_arm
+            and _looks_like_serial_port(self.config.port)
+            and isinstance(ctrl.sensor, PaxiniHighSpeedSensor)
+        ):
+            ctrl.sensor._exclude_ports.add(self.config.port)
+
+        # Connects FE-URT-1, verifies single-turn [0, 4095] EEPROM limits BEFORE torque-on,
+        # sets torque limits, and starts the PaXini background tactile stream.
+        ctrl.connect(enable_torque=enable_torque)
+        self.gripper = ctrl
+
+        try:
+            if run_home_and_tare and enable_torque and self.config.home_gripper_on_connect:
+                spd = int(self.config.startup_gripper_speed_ticks_s)
+                open_w = float(self.config.startup_gripper_width_mm)
+                logger.info(
+                    "Homing PaXini gripper: opening jaws to %.1f mm, then centering fingers to 0.0 deg...",
+                    open_w,
+                )
+                # Step 1: Open jaws first (always safe, creates full clearance for finger rotation).
+                ctrl.set_width(open_w, speed=spd, wait=True, timeout_s=5.0, force_guard=False)
+                # Step 2: Center both fingers to 0.0 deg (computed from live EEPROM midpoints).
+                ctrl.set_finger_angles(0.0, 0.0, speed=spd, wait=True, timeout_s=4.0)
+
+            if (
+                run_home_and_tare
+                and self.config.enable_tactile
+                and self.config.tare_tactile_on_connect
+                and ctrl.sensor is not None
+            ):
+                # Wait briefly for first live tactile frame before checking baseline & taring.
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline:
+                    if ctrl.is_tactile_healthy():
+                        break
+                    time.sleep(0.02)
+                tf = ctrl.get_tactile()
+                max_pre = max(tf.left.normal_force_n, tf.right.normal_force_n)
+                if max_pre > self.config.tactile_tare_warn_threshold_n:
+                    logger.warning(
+                        "PaXini tactile pads appear loaded before startup tare "
+                        "(left=%.2f N, right=%.2f N > %.2f N). Verify pads are untouched!",
+                        tf.left.normal_force_n,
+                        tf.right.normal_force_n,
+                        self.config.tactile_tare_warn_threshold_n,
+                    )
+                ctrl.tare_tactile()
+
+            st = ctrl.get_state()
+            self._last_gripper_state = st
+            self._last_gripper_cmd_mm = float(st.width_mm)
+            self._last_left_finger_cmd_deg = float(st.left_finger_deg)
+            self._last_right_finger_cmd_deg = float(st.right_finger_deg)
+            self._force_guard_active = False
+            self._tactile_fault_active = bool(self.config.enable_tactile and not st.tactile_healthy)
+        except Exception:
+            try:
+                ctrl.close(disable_torque=True)
+            except Exception:
+                pass
+            self.gripper = None
+            raise
+
+    def connect(self, calibrate: bool = True) -> None:
+        if self.is_connected:
+            raise DeviceAlreadyConnectedError(f"{self} already connected")
+
+        try:
+            self._connect_arm_bus()
+
+            if not self.is_calibrated and calibrate and not self.config.mock_arm:
+                logger.info(
+                    "No calibration file found for id '%s'; starting 6-DOF arm calibration.",
+                    self.id,
+                )
+                self.calibrate()
+                self._skip_safe_zero_on_disconnect = False
+
+            for cam in self.cameras.values():
+                cam.connect()
+
+            self.configure()
+
+            # Connect PaXini gripper (verifies single-turn EEPROM before torque-on;
+            # opens -> centers -> tares tactile when calibrate=True).
+            self._connect_gripper(
+                enable_torque=bool(calibrate),
+                run_home_and_tare=bool(calibrate),
+            )
+
+            self._build_gravity_pairing()
+            logger.info("%s connected.", self)
+        except Exception:
+            self._cleanup_partial_connect()
+            raise
+
+    def _cleanup_partial_connect(self) -> None:
+        if self.gripper is not None:
+            try:
+                self.gripper.close(disable_torque=True)
+            except Exception:
+                pass
+            self.gripper = None
+        for cam in self.cameras.values():
+            if cam.is_connected:
+                try:
+                    cam.disconnect()
+                except Exception:
+                    pass
+        if self.bus is not None:
+            for motor in self.motors.values():
+                try:
+                    motor.disable()
+                    motor.close()
+                except Exception:
+                    pass
+            try:
+                self.bus.close()
+            except Exception:
+                pass
+            self.bus = None
+            self.motors.clear()
+
+    def calibrate(self) -> None:
+        """Calibrate the 6 B601 arm motors' zero position (PaXini servos use assembly EEPROM)."""
+        self._skip_safe_zero_on_disconnect = True
+        if self.calibration:
+            user_input = input(
+                f"Press ENTER to use provided calibration file associated with the id {self.id}, "
+                f"or type 'c' and press ENTER to run calibration: "
+            )
+            if user_input.strip().lower() != "c":
+                logger.info("Using calibration file associated with id %s", self.id)
+                return
+
+        logger.info("\nRunning 6-DOF arm calibration for %s", self)
+        self.bus.disable_all()
+
+        print(
+            "\nCalibration: Set B601-RS Arm Zero Position (6 Arm Joints)\n"
+            "Please MANUALLY move the 6-DOF arm to its ZERO POSITION (default sit-down pose).\n"
+            "Note: The PaXini Tactile Gripper uses assembly-calibrated Feetech EEPROM limits and\n"
+            "does not require LeRobot zero calibration.\n"
+        )
+        input("Press ENTER when ready...")
+
+        for motor in self.motors.values():
+            motor.set_zero_position()
+            time.sleep(LONG_TIMEOUT_SEC)
+
+        logger.info("Arm 6-DOF zero position set.")
+        self.calibration = {}
+        for motor_name, (send_id, _recv_id) in self.config.motor_can_ids.items():
+            self.calibration[motor_name] = MotorCalibration(
+                id=send_id,
+                drive_mode=0,
+                homing_offset=0,
+                range_min=-90,
+                range_max=90,
+            )
+        self._save_calibration()
+        print(f"Calibration saved to {self.calibration_fpath}")
+
+    def configure(self) -> None:
+        """Configure all 6 arm motors to their operating mode and enable arm torque."""
+        self.bus.disable_all()
+        if self.config.mock_arm:
+            for motor in self.motors.values():
+                motor.ensure_mode("MIT" if self.motor_type == "rs" else "POS_VEL")
+            self.bus.enable_all()
+            return
+
+        from motorbridge import Mode as MotorBridgeMode
+
+        num_retry = 9
+        target_mode = MotorBridgeMode.MIT if self.motor_type == "rs" else MotorBridgeMode.POS_VEL
+        for motor_name, motor in self.motors.items():
+            for attempt in range(num_retry + 1):
+                try:
+                    motor.ensure_mode(target_mode)
+                    break
+                except Exception as exc:
+                    if attempt == num_retry:
+                        raise exc
+                    time.sleep(MEDIUM_TIMEOUT_SEC)
+            logger.info("%s ensure mode %s", motor_name, target_mode)
+        self.bus.enable_all()
+
+    def disable_torque(self) -> None:
+        """Disable torque on both the 6 arm motors and the 3 PaXini gripper servos."""
+        if not self.is_connected:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
+        self.bus.disable_all()
+        if self.gripper is not None:
+            self.gripper.set_torque(False)
+        logger.info("%s torque disabled (arm + gripper).", self)
+
+    # ------------------------------------------------------------------
+    # Safety Monitoring (Arm MOS Temperatures + Gripper Servo Health)
+    # ------------------------------------------------------------------
+    def _read_motor_temperatures(self) -> dict[str, float]:
+        for motor in self.motors.values():
+            motor.request_feedback()
+        try:
+            self.bus.poll_feedback_once()
+        except Exception:
+            logger.warning("Temperature check poll feedback failed.")
+
+        temps: dict[str, float] = {}
+        for motor_name, motor in self.motors.items():
+            state = motor.get_state()
+            if state is not None:
+                temps[motor_name] = float(state.t_mos)
+        return temps
+
+    def _check_motor_temperatures(
+        self,
+        alarm_threshold_c: float,
+        overheat_threshold_c: float,
+        context: str = "",
+    ) -> dict[str, float]:
+        temperatures = self._read_motor_temperatures()
+        label = f" in {context}" if context else ""
+        for motor_name, temp_c in temperatures.items():
+            if temp_c > alarm_threshold_c:
+                logger.warning(
+                    "[HIGH TEMP] %s t_mos=%.2fC > %.2fC",
+                    motor_name,
+                    temp_c,
+                    alarm_threshold_c,
+                )
+            if temp_c > overheat_threshold_c:
+                logger.error(
+                    "Overheat detected%s: %s t_mos=%.2fC > %.2fC.",
+                    label,
+                    motor_name,
+                    temp_c,
+                    overheat_threshold_c,
+                )
+                raise KeyboardInterrupt("Overheat detected")
+        return temperatures
+
+    def _check_gripper_health(self, st: GripperState) -> None:
+        now = time.monotonic()
+        if now - self._last_gripper_health_warn_t < 2.0:
+            return
+        servos = (
+            ("gripper_sts3250", st.gripper_servo),
+            ("left_finger_sts3215", st.left_servo),
+            ("right_finger_sts3215", st.right_servo),
+        )
+        warned = False
+        for label, telem in servos:
+            if telem.temperature_c >= self.config.gripper_temp_warn_c:
+                logger.warning(
+                    "[GRIPPER HIGH TEMP] %s temp=%dC >= %.1fC",
+                    label,
+                    telem.temperature_c,
+                    self.config.gripper_temp_warn_c,
+                )
+                warned = True
+            if (
+                telem.voltage_v > 0.1
+                and (
+                    telem.voltage_v < self.config.gripper_min_voltage_v
+                    or telem.voltage_v > self.config.gripper_max_voltage_v
+                )
+            ):
+                logger.warning(
+                    "[GRIPPER VOLTAGE] %s voltage=%.1fV outside [%.1f, %.1f]V",
+                    label,
+                    telem.voltage_v,
+                    self.config.gripper_min_voltage_v,
+                    self.config.gripper_max_voltage_v,
+                )
+                warned = True
+        if self.config.enable_tactile and not st.tactile_healthy:
+            logger.warning("[TACTILE FAULT] PaXini tactile stream is stale or disconnected!")
+            warned = True
+        if warned:
+            self._last_gripper_health_warn_t = now
+
+    # ------------------------------------------------------------------
+    # RS Gravity Compensation (Combined B601-RS + PaXini v2 URDF)
+    # ------------------------------------------------------------------
+    def _build_gravity_pairing(self) -> None:
+        """Explicitly pair the 6 arm motors to URDF joint1..joint6 and track gripper joint indices."""
+        self._gravity_arm_pairing = None
+        self._gravity_gripper_qidx = {}
+
+        if not (self.config.gravity_compensation and self.motor_type == "rs"):
+            return
+        urdf = self.config.gravity_urdf_path
+        if not urdf:
+            logger.warning("gravity_urdf_path not set; gravity compensation disabled.")
+            return
+
+        model = load_dynamics_model(urdf_path=urdf)
+        pairing: dict[str, int] = {}
+        for motor_name, urdf_joint in zip(ARM_JOINT_NAMES, URDF_ARM_JOINT_NAMES):
+            if motor_name not in self.motors:
+                continue
+            qi = model.joint_q_idx.get(urdf_joint)
+            if qi is None:
+                logger.warning(
+                    "URDF joint %r not found in %s; gravity compensation disabled.",
+                    urdf_joint,
+                    urdf,
+                )
+                return
+            pairing[motor_name] = qi
+
+        if len(pairing) != len(self.motors):
+            logger.warning(
+                "Gravity pairing count mismatch (%d vs %d motors); gravity compensation disabled.",
+                len(pairing),
+                len(self.motors),
+            )
+            return
+
+        self._gravity_arm_pairing = pairing
+        for g_joint in (
+            "left_slider_joint",
+            "right_slider_joint",
+            "left_finger_joint",
+            "right_finger_joint",
+        ):
+            if g_joint in model.joint_q_idx:
+                self._gravity_gripper_qidx[g_joint] = model.joint_q_idx[g_joint]
+
+    def _gravity_feedforward(self) -> dict[str, float]:
+        """Compute per-arm-motor gravity feedforward torque (N*m) using live arm + PaXini state."""
+        pairing = self._gravity_arm_pairing
+        if not pairing:
+            return {}
+        model = load_dynamics_model(urdf_path=self.config.gravity_urdf_path)
+        q = np.zeros(model.nq, dtype=float)
+        for motor_name, qi in pairing.items():
+            motor = self.motors.get(motor_name)
+            if motor is None:
+                continue
+            state = motor.get_state()
+            if state is not None:
+                q[qi] = float(state.pos)
+
+        # Feed live PaXini jaw width & finger angles so distal CoM shifts are reflected in g(q).
+        st = self._last_gripper_state
+        if st is not None:
+            slide_m = float(st.slide_m)
+            if "left_slider_joint" in self._gravity_gripper_qidx:
+                q[self._gravity_gripper_qidx["left_slider_joint"]] = slide_m
+            if "right_slider_joint" in self._gravity_gripper_qidx:
+                q[self._gravity_gripper_qidx["right_slider_joint"]] = slide_m
+            if "left_finger_joint" in self._gravity_gripper_qidx:
+                q[self._gravity_gripper_qidx["left_finger_joint"]] = float(st.left_finger_rad)
+            if "right_finger_joint" in self._gravity_gripper_qidx:
+                q[self._gravity_gripper_qidx["right_finger_joint"]] = float(st.right_finger_rad)
+
+        tau = compute_generalized_gravity(model=model, q=q)
+        return {name: float(tau[qi]) for name, qi in pairing.items()}
+
+    # ------------------------------------------------------------------
+    # Two-Stage Arm Safe Zero
+    # ------------------------------------------------------------------
+    def safe_zero(self, step_interval_s: float = 0.02, exit_on_complete: bool = True) -> None:
+        """Move the 6 arm joints safely back to zero in two stages: (1,4,5,6) then (2,3)."""
+        if not self.is_connected:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
+        if self._in_safe_zero:
+            logger.warning("safe_zero skipped: already running.")
+            return
+        if step_interval_s < 0.0:
+            raise ValueError("step_interval_s must be >= 0")
+
+        self._in_safe_zero = True
+        try:
+            id_to_joint: dict[int, str] = {
+                send_id: motor_name
+                for motor_name, (send_id, _) in self.config.motor_can_ids.items()
+            }
+            stage_1 = [id_to_joint[i] for i in (1, 4, 5, 6) if i in id_to_joint]
+            stage_2 = [id_to_joint[i] for i in (2, 3) if i in id_to_joint]
+            if not (stage_1 or stage_2):
+                logger.warning("safe_zero skipped: no arm joints mapped to CAN IDs 1-6.")
+                return
+
+            def _read_motor_deg(joint_name: str) -> float:
+                motor = self.motors.get(joint_name)
+                if motor is None:
+                    raise RuntimeError(f"safe_zero failed: motor '{joint_name}' not found")
+                max_retry = 10
+                for attempt in range(1, max_retry + 1):
+                    try:
+                        motor.request_feedback()
+                        self.bus.poll_feedback_once()
+                    except Exception:
+                        pass
+                    state = motor.get_state()
+                    if state is not None:
+                        return math.degrees(state.pos)
+                    if attempt < max_retry:
+                        time.sleep(MEDIUM_TIMEOUT_SEC)
+                raise RuntimeError(f"safe_zero failed: unable to read state for '{joint_name}'")
+
+            def _interp_to_zero(active_starts: dict[str, float], hold_joints: dict[str, float]) -> bool:
+                if not active_starts:
+                    return False
+                max_delta_deg = max((abs(v) for v in active_starts.values()), default=0.0)
+                frames = max(1, math.ceil(max_delta_deg * 2.0))
+                em_limit = self.config.temp_emergency_disable_threshold_c
+                for frame in range(1, frames + 1):
+                    temperatures = self._read_motor_temperatures()
+                    for motor_name, temp_c in temperatures.items():
+                        if temp_c > em_limit:
+                            logger.error(
+                                "Auto-disable on overtemperature during safe_zero: %s t_mos=%.2fC > %.2fC.",
+                                motor_name,
+                                temp_c,
+                                em_limit,
+                            )
+                            self._emergency_disable_requested = True
+                            self.disable_torque()
+                            return True
+
+                    ratio = frame / frames
+                    action: RobotAction = {}
+                    for joint, start in hold_joints.items():
+                        d = self.config.joint_directions.get(joint, 1.0) or 1.0
+                        action[f"{joint}.pos"] = start / d
+                    for joint, start in active_starts.items():
+                        d = self.config.joint_directions.get(joint, 1.0) or 1.0
+                        action[f"{joint}.pos"] = (start * (1.0 - ratio)) / d
+                    self.send_action(action)
+                    if step_interval_s > 0.0:
+                        time.sleep(step_interval_s)
+                return False
+
+            stage_1_start = {joint: _read_motor_deg(joint) for joint in stage_1}
+            stage_2_start = {joint: _read_motor_deg(joint) for joint in stage_2}
+
+            logger.info("safe_zero stage1 start: joints=%s", stage_1)
+            if _interp_to_zero(stage_1_start, stage_2_start):
+                return
+
+            logger.info("safe_zero stage2 start: joints=%s", stage_2)
+            if _interp_to_zero(stage_2_start, {joint: 0.0 for joint in stage_1}):
+                return
+
+            logger.info("safe_zero done.")
+            if not self.config.mock_arm:
+                time.sleep(2.0)
+            if exit_on_complete:
+                raise KeyboardInterrupt("safe_zero completed")
+        finally:
+            self._in_safe_zero = False
+
+    # ------------------------------------------------------------------
+    # Observation & Action
+    # ------------------------------------------------------------------
+    def get_observation(self) -> RobotObservation:
+        """Read 6-DOF arm state, 3-DOF PaXini gripper state, configured tactile features, and cameras."""
+        if not self.is_connected or self.gripper is None:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
+
+        obs_dict: dict[str, Any] = {}
+
+        # 1. Arm CAN telemetry
+        for motor in self.motors.values():
+            motor.request_feedback()
+        try:
+            self.bus.poll_feedback_once()
+        except Exception:
+            logger.warning("CAN bus poll feedback failed.")
+
+        for motor_name, motor in self.motors.items():
+            state = motor.get_state()
+            if state is not None:
+                obs_dict[f"{motor_name}.pos"] = math.degrees(state.pos)
+                if self.config.include_arm_vel_torque:
+                    obs_dict[f"{motor_name}.vel"] = math.degrees(state.vel)
+                    obs_dict[f"{motor_name}.torque"] = float(state.torq)
+            else:
+                obs_dict[f"{motor_name}.pos"] = 0.0
+                if self.config.include_arm_vel_torque:
+                    obs_dict[f"{motor_name}.vel"] = 0.0
+                    obs_dict[f"{motor_name}.torque"] = 0.0
+
+        # 2. PaXini 3-DOF Gripper + Tactile state
+        st = self.gripper.get_state()
+        self._last_gripper_state = st
+        self._obs_fresh_for_action = True
+        self._tactile_fault_active = bool(self.config.enable_tactile and not st.tactile_healthy)
+        self._check_gripper_health(st)
+
+        obs_dict[GRIPPER_WIDTH_KEY] = float(st.width_mm)
+        obs_dict[LEFT_FINGER_KEY] = float(st.left_finger_deg)
+        obs_dict[RIGHT_FINGER_KEY] = float(st.right_finger_deg)
+
+        if self.config.include_tactile_wrench:
+            if self.config.tactile_wrench_frame == "base":
+                lf, lt = st.left_force_base_n, st.left_torque_base_nm
+                rf, rt = st.right_force_base_n, st.right_torque_base_nm
+            else:
+                lf, lt = st.tactile.left.resultant_force_n, st.tactile.left.torque_nm
+                rf, rt = st.tactile.right.resultant_force_n, st.tactile.right.torque_nm
+            tf, tt = st.tcp_force_base_n, st.tcp_torque_base_nm
+
+            obs_dict["tactile_left_fx"] = float(lf[0])
+            obs_dict["tactile_left_fy"] = float(lf[1])
+            obs_dict["tactile_left_fz"] = float(lf[2])
+            obs_dict["tactile_left_tx"] = float(lt[0])
+            obs_dict["tactile_left_ty"] = float(lt[1])
+            obs_dict["tactile_left_tz"] = float(lt[2])
+
+            obs_dict["tactile_right_fx"] = float(rf[0])
+            obs_dict["tactile_right_fy"] = float(rf[1])
+            obs_dict["tactile_right_fz"] = float(rf[2])
+            obs_dict["tactile_right_tx"] = float(rt[0])
+            obs_dict["tactile_right_ty"] = float(rt[1])
+            obs_dict["tactile_right_tz"] = float(rt[2])
+
+            obs_dict["tactile_tcp_fx"] = float(tf[0])
+            obs_dict["tactile_tcp_fy"] = float(tf[1])
+            obs_dict["tactile_tcp_fz"] = float(tf[2])
+            obs_dict["tactile_tcp_tx"] = float(tt[0])
+            obs_dict["tactile_tcp_ty"] = float(tt[1])
+            obs_dict["tactile_tcp_tz"] = float(tt[2])
+
+        if self.config.include_tactile_cop:
+            l_cop = st.tactile.left.cop_m or (0.0, 0.0, 0.0)
+            r_cop = st.tactile.right.cop_m or (0.0, 0.0, 0.0)
+            obs_dict["tactile_left_cop_x"] = float(l_cop[0])
+            obs_dict["tactile_left_cop_y"] = float(l_cop[1])
+            obs_dict["tactile_left_cop_z"] = float(l_cop[2])
+            obs_dict["tactile_right_cop_x"] = float(r_cop[0])
+            obs_dict["tactile_right_cop_y"] = float(r_cop[1])
+            obs_dict["tactile_right_cop_z"] = float(r_cop[2])
+            obs_dict["tactile_healthy"] = 1.0 if st.tactile_healthy else 0.0
+
+        if self.config.include_tactile_images and self._tactile_renderer is not None:
+            obs_dict["tactile_left_img"] = self._tactile_renderer.render(st.tactile.left.taxels_n)
+            obs_dict["tactile_right_img"] = self._tactile_renderer.render(st.tactile.right.taxels_n)
+
+        # 3. Cameras
+        for cam_key, cam in self.cameras.items():
+            obs_dict[cam_key] = cam.async_read()
+
+        return obs_dict
+
+    def _effective_max_grasp_force_n(self) -> float:
+        assert self.gripper is not None
+        hw_ceiling = float(self.gripper.cfg.control.max_safe_force_n)
+        return max(0.05, min(float(self.config.max_grasp_force_n), hw_ceiling))
+
+    def send_action(self, action: RobotAction) -> RobotAction:
+        """Send 6-DOF arm action (CAN MIT) and 3-DOF PaXini gripper action (FE-URT-1 with force guard)."""
+        if not self.is_connected or self.gripper is None:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
+
+        if not self._in_safe_zero:
+            self._check_motor_temperatures(
+                self.config.temp_alarm_threshold_c,
+                self.config.temp_overheat_threshold_c,
+                context="send_action",
+            )
+
+        # Split arm keys vs gripper keys cleanly so unknown keys never pollute motor commands.
+        arm_goal_pos: dict[str, float] = {}
+        for motor_name in self.motor_names:
+            key = f"{motor_name}.pos"
+            if key in action:
+                direction = self.config.joint_directions.get(motor_name, 1.0)
+                pos_deg = float(action[key]) * direction
+                if motor_name in self.config.joint_limits:
+                    lo, hi = self.config.joint_limits[motor_name]
+                    pos_deg = max(lo, min(hi, pos_deg))
+                arm_goal_pos[motor_name] = pos_deg
+
+        # Tolerate 5-DOF leaders missing wrist_yaw when not in safe_zero.
+        if "wrist_yaw" in self.motors and "wrist_yaw" not in arm_goal_pos and not self._in_safe_zero:
+            arm_goal_pos["wrist_yaw"] = 0.0
+
+        # Arm per-step relative target safety cap.
+        if self.config.max_relative_target is not None and arm_goal_pos:
+            present_pos: dict[str, float] = {}
+            for motor_name, motor in self.motors.items():
+                state = motor.get_state()
+                present_pos[motor_name] = math.degrees(state.pos) if state is not None else 0.0
+            goal_present = {
+                name: (g_pos, present_pos.get(name, g_pos)) for name, g_pos in arm_goal_pos.items()
+            }
+            arm_goal_pos = ensure_safe_goal_position(goal_present, self.config.max_relative_target)
+
+        # Gravity compensation feedforward for RS MIT control.
+        gravity_tau = (
+            self._gravity_feedforward()
+            if (self.config.gravity_compensation and self.motor_type == "rs")
+            else {}
+        )
+
+        # Dispatch 6 arm motors.
+        for motor_name, position_degrees in arm_goal_pos.items():
+            motor = self.motors.get(motor_name)
+            if motor is None:
+                continue
+            pos_rad = math.radians(position_degrees)
+            if self.motor_type == "rs":
+                if self.config.gravity_compensation:
+                    kp = getattr(self.config, "gravity_mit_kp", {}).get(motor_name, 0.0)
+                    kd = getattr(self.config, "gravity_mit_kd", {}).get(motor_name, 0.0)
+                else:
+                    kp = getattr(self.config, "mit_kp", {}).get(motor_name, 0.0)
+                    kd = getattr(self.config, "mit_kd", {}).get(motor_name, 0.0)
+                tau = gravity_tau.get(motor_name, 0.0)
+                motor.send_mit(pos_rad, 0.0, kp, kd, tau)
+            else:
+                motor.send_pos_vel(pos_rad, 32.0)
+
+        applied_action: dict[str, float] = {
+            f"{motor}.pos": val for motor, val in arm_goal_pos.items()
+        }
+
+        # Dispatch 3-DOF PaXini Tactile Gripper commands (skipped during arm-only safe_zero).
+        has_width = GRIPPER_WIDTH_KEY in action
+        has_left = LEFT_FINGER_KEY in action
+        has_right = RIGHT_FINGER_KEY in action
+
+        if has_width:
+            g_cfg = self.gripper.cfg.servos.gripper
+            req_w = float(action[GRIPPER_WIDTH_KEY])
+            req_w = max(g_cfg.soft_min_width_mm, min(g_cfg.soft_max_width_mm, req_w))
+
+            if self._obs_fresh_for_action and self._last_gripper_state is not None:
+                cur_w = float(self._last_gripper_state.width_mm)
+            else:
+                cur_w = float(self.gripper.get_width_mm())
+            if self.config.max_gripper_step_mm is not None and self.config.max_gripper_step_mm > 0.0:
+                step = float(self.config.max_gripper_step_mm)
+                target_w = max(cur_w - step, min(cur_w + step, req_w))
+            else:
+                target_w = req_w
+
+            eff_force_limit = self._effective_max_grasp_force_n()
+            applied_tick = self.gripper.set_width(
+                target_w,
+                speed=self.config.gripper_speed_ticks_s,
+                acc=self.config.gripper_acc,
+                force_guard=self.config.force_guard,
+                max_force_n=eff_force_limit,
+            )
+            applied_w = float(self.gripper.kin.tick_to_width_mm(applied_tick))
+            closing = target_w < cur_w - 0.3
+            opening = req_w > cur_w + 0.3
+            at_force_limit = (
+                self.config.force_guard
+                and self.gripper.is_tactile_healthy()
+                and self.gripper.get_tactile().max_normal_force_n >= eff_force_limit
+            )
+            self._force_guard_active = bool(
+                self.config.force_guard
+                and not opening
+                and ((closing and applied_w > target_w + 0.5) or at_force_limit)
+            )
+            self._last_gripper_cmd_mm = applied_w
+            applied_action[GRIPPER_WIDTH_KEY] = applied_w
+
+        if has_left or has_right:
+            lf_cfg = self.gripper.cfg.servos.left_finger
+            rf_cfg = self.gripper.cfg.servos.right_finger
+            if self._obs_fresh_for_action and self._last_gripper_state is not None:
+                cur_l = float(self._last_gripper_state.left_finger_deg)
+                cur_r = float(self._last_gripper_state.right_finger_deg)
+            else:
+                ang = self.gripper.get_finger_angles()
+                cur_l = float(ang.left_deg)
+                cur_r = float(ang.right_deg)
+
+            req_l = float(action[LEFT_FINGER_KEY]) if has_left else cur_l
+            req_r = float(action[RIGHT_FINGER_KEY]) if has_right else cur_r
+            req_l = max(lf_cfg.soft_min_deg, min(lf_cfg.soft_max_deg, req_l))
+            req_r = max(rf_cfg.soft_min_deg, min(rf_cfg.soft_max_deg, req_r))
+
+            if self.config.max_finger_step_deg is not None and self.config.max_finger_step_deg > 0.0:
+                f_step = float(self.config.max_finger_step_deg)
+                target_l = max(cur_l - f_step, min(cur_l + f_step, req_l))
+                target_r = max(cur_r - f_step, min(cur_r + f_step, req_r))
+            else:
+                target_l = req_l
+                target_r = req_r
+
+            l_tick, r_tick = self.gripper.set_finger_angles(
+                target_l,
+                target_r,
+                speed=self.config.gripper_speed_ticks_s,
+                acc=self.config.gripper_acc,
+            )
+            applied_l = float(self.gripper.kin.tick_to_finger_deg("left", l_tick))
+            applied_r = float(self.gripper.kin.tick_to_finger_deg("right", r_tick))
+            self._last_left_finger_cmd_deg = applied_l
+            self._last_right_finger_cmd_deg = applied_r
+            if has_left:
+                applied_action[LEFT_FINGER_KEY] = applied_l
+            if has_right:
+                applied_action[RIGHT_FINGER_KEY] = applied_r
+
+        self._obs_fresh_for_action = False
+        return applied_action
+
+    # ------------------------------------------------------------------
+    # Safe Disconnect
+    # ------------------------------------------------------------------
+    def disconnect(self) -> None:
+        if not self.is_connected:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
+
+        if (
+            not self._in_safe_zero
+            and not self._emergency_disable_requested
+            and not self._skip_safe_zero_on_disconnect
+        ):
+            try:
+                self.safe_zero(exit_on_complete=False)
+            except Exception:
+                logger.exception("safe_zero during disconnect failed.")
+        elif self._skip_safe_zero_on_disconnect:
+            logger.info("safe_zero skipped on disconnect (calibration context).")
+
+        # Safe PaXini gripper shutdown (avoid dropping grasped objects unexpectedly).
+        if self.gripper is not None:
+            try:
+                if not self._skip_safe_zero_on_disconnect and self.gripper.torque_enabled:
+                    st = self.gripper.get_state()
+                    holding_object = (
+                        st.tactile_healthy
+                        and st.tactile.max_normal_force_n >= self.config.disconnect_contact_threshold_n
+                    )
+                    spd = int(self.config.startup_gripper_speed_ticks_s)
+                    if self.config.open_gripper_on_disconnect:
+                        self.gripper.set_width(
+                            self.config.startup_gripper_width_mm,
+                            speed=spd,
+                            wait=True,
+                            timeout_s=3.0,
+                            force_guard=False,
+                        )
+                        holding_object = False
+                    if self.config.reset_fingers_on_disconnect and not holding_object:
+                        self.gripper.set_finger_angles(0.0, 0.0, speed=spd, wait=True, timeout_s=3.0)
+                    elif self.config.reset_fingers_on_disconnect and holding_object:
+                        logger.info(
+                            "Skipping disconnect finger recenter: tactile contact detected (%.2f N).",
+                            st.tactile.max_normal_force_n,
+                        )
+            except Exception:
+                logger.exception("Gripper safe shutdown motion failed.")
+            finally:
+                try:
+                    self.gripper.close(disable_torque=self.config.disable_torque_on_disconnect)
+                except Exception:
+                    pass
+                self.gripper = None
+
+        for motor in self.motors.values():
+            if self.config.disable_torque_on_disconnect:
+                motor.disable()
+            motor.clear_error()
+            motor.close()
+
+        self.bus.close()
+        self.bus = None
+        self.motors.clear()
+
+        for cam in self.cameras.values():
+            cam.disconnect()
+
+        self._emergency_disable_requested = False
+        logger.info("%s disconnected.", self)

@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Inertial/kinematic URDF for Seeed reBot Arm B601 RS + PaXini Tactile Gripper v2.0.0.
+  Used by gravity.py for RobStride MIT-mode gravity-compensation feedforward g(q)
+  without requiring STL mesh assets.
+-->
+<robot name="ReBot_Arm_RS_PaXini_v2">
+  <link name="base_link">
+    <inertial>
+      <origin xyz="2.87641888266442E-06 -0.000122302488725115 0.0243376121934547" rpy="0 0 0" />
+      <mass value="1.2013" />
+      <inertia ixx="0.00133040" ixy="0.00000001" ixz="0.00000000" iyy="0.00213119" iyz="0.00000000" izz="0.00275877" />
+    </inertial>
+  </link>
+
+  <link name="link1">
+    <inertial>
+      <origin xyz="0.00817652280320541 0.00122584211922395 0.0331419658967293" rpy="0 0 0" />
+      <mass value="0.4658" />
+      <inertia ixx="0.00025207" ixy="0.00000000" ixz="-0.00002832" iyy="0.00015464" iyz="0.00000000" izz="0.00023416" />
+    </inertial>
+  </link>
+
+  <joint name="joint1" type="revolute">
+    <origin xyz="-0.00034283 -0.00098683 0.075" rpy="0 0 0" />
+    <parent link="base_link" />
+    <child link="link1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-2.8" upper="2.8" effort="36" velocity="50" />
+  </joint>
+
+  <link name="link2">
+    <inertial>
+      <origin xyz="-0.0646343092625248 0.0202916447981769 -0.0271551938501484" rpy="0 0 0" />
+      <mass value="1.9641" />
+      <inertia ixx="0.00073374" ixy="-0.00000043" ixz="0.00000851" iyy="0.01255987" iyz="0.00000128" izz="0.01281387" />
+    </inertial>
+  </link>
+
+  <joint name="joint2" type="revolute">
+    <origin xyz="0.020343 0.027237 0.07" rpy="-1.5708 0 0" />
+    <parent link="link1" />
+    <child link="link2" />
+    <axis xyz="0 0 1" />
+    <limit lower="0" upper="3.14" effort="36" velocity="50" />
+  </joint>
+
+  <link name="link3">
+    <inertial>
+      <origin xyz="0.0865212554477486 -0.0398286864925187 -0.0271068687716704" rpy="0 0 0" />
+      <mass value="1.0273" />
+      <inertia ixx="0.00046807" ixy="-0.00003456" ixz="-0.00004260" iyy="0.00632695" iyz="0.00000006" izz="0.00648221" />
+    </inertial>
+  </link>
+
+  <joint name="joint3" type="revolute">
+    <origin xyz="-0.236 0 0" rpy="0 0 0" />
+    <parent link="link2" />
+    <child link="link3" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="36" velocity="50" />
+  </joint>
+
+  <link name="link4">
+    <inertial>
+      <origin xyz="0.0379557618417933 -0.031245154939458 -0.0314111924918381" rpy="0 0 0" />
+      <mass value="0.6781" />
+      <inertia ixx="0.00045986" ixy="0.00024219" ixz="-0.0" iyy="0.00075258" iyz="-0.0" izz="0.00066742" />
+    </inertial>
+  </link>
+
+  <joint name="joint4" type="revolute">
+    <origin xyz="0.228 -0.072746 0.0045" rpy="0 0 0" />
+    <parent link="link3" />
+    <child link="link4" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-1.57" upper="1.57" effort="14" velocity="40" />
+  </joint>
+
+  <link name="link5">
+    <inertial>
+      <origin xyz="-0.00618756488694402 -0.0116402460850124 0.0380487481818926" rpy="0 0 0" />
+      <mass value="0.5341" />
+      <inertia ixx="7.34238025911107E-05" ixy="1.35700947009798E-08" ixz="-8.58146433770359E-07" iyy="5.5153884237714E-05" iyz="-1.32742144977931E-08" izz="5.29920095811017E-05" />
+    </inertial>
+  </link>
+
+  <joint name="joint5" type="revolute">
+    <origin xyz="0.087 -0.048 -0.03075" rpy="-1.5708 0 0" />
+    <parent link="link4" />
+    <child link="link5" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-1.57" upper="1.57" effort="14" velocity="40" />
+  </joint>
+
+  <link name="link6" />
+
+  <joint name="joint6" type="revolute">
+    <origin xyz="0.0365 0 0.048" rpy="0 1.5708 0" />
+    <parent link="link5" />
+    <child link="link6" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-3.14" upper="3.14" effort="14" velocity="40" />
+  </joint>
+
+  <joint name="gripper_mount_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 -1.57079632679" />
+    <parent link="link6" />
+    <child link="gripper_base_link" />
+  </joint>
+
+  <link name="gripper_base_link">
+    <inertial>
+      <origin xyz="0 0 0.048" rpy="0 0 0" />
+      <mass value="0.260" />
+      <inertia ixx="0.00028" ixy="0" ixz="0" iyy="0.00095" iyz="0" izz="0.00090" />
+    </inertial>
+  </link>
+
+  <joint name="gripper_tcp_joint" type="fixed">
+    <origin xyz="0 0 0.15295" rpy="0 0 0" />
+    <parent link="gripper_base_link" />
+    <child link="gripper_tcp_link" />
+  </joint>
+  <link name="gripper_tcp_link" />
+
+  <joint name="left_slider_joint" type="prismatic">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="gripper_base_link" />
+    <child link="left_slider_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="0.0" upper="0.051525" effort="25.0" velocity="0.25" />
+  </joint>
+
+  <link name="left_slider_link">
+    <inertial>
+      <origin xyz="0.032 0 0.115" rpy="0 0 0" />
+      <mass value="0.110" />
+      <inertia ixx="0.00010" ixy="0" ixz="0" iyy="0.00014" iyz="0" izz="0.00010" />
+    </inertial>
+  </link>
+
+  <joint name="left_finger_joint" type="revolute">
+    <origin xyz="0 0 0.15295" rpy="0 0 0" />
+    <parent link="left_slider_link" />
+    <child link="left_finger_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-1.57079632679" upper="1.57079632679" effort="3.0" velocity="4.0" />
+  </joint>
+
+  <link name="left_finger_link">
+    <inertial>
+      <origin xyz="0.010 0 0" rpy="0 0 0" />
+      <mass value="0.035" />
+      <inertia ixx="0.000012" ixy="0" ixz="0" iyy="0.000010" iyz="0" izz="0.000005" />
+    </inertial>
+  </link>
+
+  <joint name="right_slider_joint" type="prismatic">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="gripper_base_link" />
+    <child link="right_slider_link" />
+    <axis xyz="-1 0 0" />
+    <limit lower="0.0" upper="0.051525" effort="25.0" velocity="0.25" />
+  </joint>
+
+  <link name="right_slider_link">
+    <inertial>
+      <origin xyz="-0.032 0 0.115" rpy="0 0 0" />
+      <mass value="0.110" />
+      <inertia ixx="0.00010" ixy="0" ixz="0" iyy="0.00014" iyz="0" izz="0.00010" />
+    </inertial>
+  </link>
+
+  <joint name="right_finger_joint" type="revolute">
+    <origin xyz="0 0 0.15295" rpy="0 0 0" />
+    <parent link="right_slider_link" />
+    <child link="right_finger_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-1.57079632679" upper="1.57079632679" effort="3.0" velocity="4.0" />
+  </joint>
+
+  <link name="right_finger_link">
+    <inertial>
+      <origin xyz="-0.010 0 0" rpy="0 0 0" />
+      <mass value="0.035" />
+      <inertia ixx="0.000012" ixy="0" ixz="0" iyy="0.000010" iyz="0" izz="0.000005" />
+    </inertial>
+  </link>
+</robot>

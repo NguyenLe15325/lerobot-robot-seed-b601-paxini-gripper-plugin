@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lerobot_teleoperator_b601_paxini_meta_quest_3"
+version = "0.1.0"
+description = "Meta Quest 3 WebXR 6-DOF + 3-DOF tactile gripper teleoperator plugin for Seeed reBot B601 RS + PaXini v2.0.0"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "lerobot>=0.4",
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "pin>=2.7",
+    "meshcat>=0.3.2",
+    "websockets>=13.0",
+    "cryptography>=41.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["lerobot_teleoperator_b601_paxini_meta_quest_3*"]
+exclude = ["*.egg-info", "tests*", "scripts*"]
+
+[tool.setuptools.package-data]
+lerobot_teleoperator_b601_paxini_meta_quest_3 = [
+    "webxr/*.html",
+    "assets/b601_rs_paxini/**/*.urdf",
+    "assets/b601_rs_paxini/**/*.stl",
+    "assets/b601_rs_paxini/**/*.STL",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

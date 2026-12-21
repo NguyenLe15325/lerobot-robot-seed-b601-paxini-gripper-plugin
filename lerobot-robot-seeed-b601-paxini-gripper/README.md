@@ -1,0 +1,63 @@
+# LeRobot Robot Plugin: Seeed reBot Arm B601 RS + PaXini Tactile Gripper v2.0.0
+
+Standalone LeRobot `Robot` plugin (`seeed_b601_rs_paxini_follower`) integrating the **Seeed reBot Arm B601 RS** (6× RobStride CAN arm motors — stock Motor 7 removed) with the **PaXini Tactile Gripper v2.0.0** (3× Feetech STS servos on FE-URT-1 + 2× CP-L5325-Omega 6-DOF/239-taxel tactile sensors).
+
+## Features
+
+- **Automatic LeRobot Discovery**: Package name `lerobot_robot_seeed_b601_paxini_gripper` registers `@RobotConfig.register_subclass("seeed_b601_rs_paxini_follower")` for `lerobot-teleoperate`, `lerobot-record`, and `lerobot-calibrate`.
+- **9-DOF Unified Action Space**:
+  - 6 arm joints (deg): `shoulder_pan.pos`, `shoulder_lift.pos`, `elbow_flex.pos`, `wrist_flex.pos`, `wrist_yaw.pos`, `wrist_roll.pos`
+  - 3 tactile gripper joints: `gripper.pos` (jaw opening `0.0–102.0 mm`), `left_finger.pos` (`-88.0..+88.0 deg`), `right_finger.pos` (`-88.0..+88.0 deg`)
+- **Switchable LeRobot-Native Observation Space**:
+  - Always on: 9-DOF proprioception (`.pos`) + configured cameras
+  - `include_tactile_wrench=True` *(default)*: 18 floats — per-pad 6-DOF wrenches (`tactile_{left,right}_{fx,fy,fz,tx,ty,tz}` in pad or base frame) + combined 6-DOF TCP wrench (`tactile_tcp_{fx..tz}` in `gripper_base_link`)
+  - `include_tactile_cop=False`: +7 floats — per-pad 3D Center of Pressure + `tactile_healthy`
+  - `include_tactile_images=False`: 2× `(64, 32, 3)` `uint8` tactile images (`tactile_left_img`, `tactile_right_img`) rendered in `< 0.2 ms` from the 239 curved taxels (compatible with `lerobot-record`, Rerun `--display_data=true`, and vision policies)
+  - `include_arm_vel_torque=False`: optional arm `.vel` and `.torque`
+  - Lossless `(239, 3)` distributed taxels always accessible via `robot.last_gripper_state`
+- **Industrial Hardware Safety**:
+  - Single-turn `[0, 4095]` Feetech EEPROM safety verification before enabling gripper torque
+  - Safe auto-homing on `connect()` (`open 102 mm → center fingers 0° → tare tactile in free air`) so Tick 1 matches the teleoperator with zero jump and zero pad self-contact
+  - 3-layer tactile force-guarded closing (`max_grasp_force_n` clamped `<= 8.0 N` hardware ceiling, tactile disconnect fail-safe `hold`/`disable`, emergency STS3250 jam cutoff) + anti-windup applied-action return
+  - Per-tick slew caps on both arm (`max_relative_target`) and gripper (`max_gripper_step_mm`, `max_finger_step_deg`)
+  - RobStride MOS overheat protection (`115°C` warn / `125°C` abort / `135°C` emergency disable), Feetech thermal/voltage warnings, and two-stage arm `safe_zero()` on disconnect (preserving gripped payloads by default)
+  - Updated RS gravity compensation using the combined B601-RS + PaXini v2 inertial URDF (accounting for live jaw width and finger angles)
+- **Full Offline Mock Mode**: Set `mock_arm=True` and `gripper_mock=True` to test end-to-end pipelines with virtual tactile object contact without hardware.
+
+## Installation
+
+```bash
+# Activate your LeRobot environment, then install the gripper package and this plugin:
+pip install -e /path/to/paxini_tactile_gripper/software
+pip install -e ./lerobot-robot-seeed-b601-paxini-gripper
+```
+
+## Usage with LeRobot
+
+```bash
+# Live teleoperation with Meta Quest 3
+lerobot-teleoperate \
+  --robot.type=seeed_b601_rs_paxini_follower \
+  --robot.id=b601_rs_paxini \
+  --robot.port=can0 \
+  --robot.can_adapter=socketcan \
+  --robot.max_relative_target=5.0 \
+  --robot.gravity_compensation=true \
+  --teleop.type=b601_paxini_meta_quest_3 \
+  --teleop.id=quest3_leader
+
+# Offline mock test (no physical arm or gripper required)
+lerobot-teleoperate \
+  --robot.type=seeed_b601_rs_paxini_follower \
+  --robot.id=b601_rs_mock \
+  --robot.mock_arm=true \
+  --robot.gripper_mock=true \
+  --teleop.type=b601_paxini_meta_quest_3 \
+  --teleop.id=quest3_leader
+```
+
+## Running Tests
+
+```bash
+pytest tests/ -v
+```

@@ -1,0 +1,59 @@
+# LeRobot Plugins: Seeed reBot Arm B601 RS + PaXini Tactile Gripper v2.0.0
+
+Two standalone, pip-installable LeRobot plugins for operating the **Seeed reBot Arm B601 RS** (6× RobStride CAN arm motors, stock Motor 7 removed) fitted with the **PaXini Tactile Gripper v2.0.0** (3× Feetech STS servos + 2× CP-L5325-Omega 6-DOF/239-taxel sensors) using a **Meta Quest 3** WebXR controller.
+
+## Packages
+
+| Directory | Pip / Import Name | LeRobot Registry Type | Purpose |
+| --- | --- | --- | --- |
+| [lerobot-robot-seeed-b601-paxini-gripper](lerobot-robot-seeed-b601-paxini-gripper/) | `lerobot_robot_seeed_b601_paxini_gripper` | `seeed_b601_rs_paxini_follower` | 9-DOF LeRobot `Robot` plugin (6-DOF RS arm + 3-DOF PaXini tactile gripper, force guard, switchable tactile obs, updated RS gravity compensation, full offline mock mode) |
+| [lerobot-teleoperator-b601-paxini-meta-quest-3](lerobot-teleoperator-b601-paxini-meta-quest-3/) | `lerobot_teleoperator_b601_paxini_meta_quest_3` | `b601_paxini_meta_quest_3` | 9-DOF LeRobot `Teleoperator` plugin (Meta Quest 3 WebXR AR, combined B601-RS + PaXini v2 URDF, Pinocchio IK at `gripper_tcp_link`, 10-joint MeshCat 3D preview, precision mode & anti-crosstalk mapping) |
+
+## Installation
+
+Activate your LeRobot Python environment (conda/venv) and install the gripper dependency plus both plugins from the repository root:
+
+```bash
+# 1. Install the PaXini Tactile Gripper control package (installs pyserial & PyYAML automatically)
+#    Clone it if you don't already have a local copy:
+#    git clone https://github.com/NguyenLe15325/paxini_tactile_gripper.git
+pip install -e /path/to/paxini_tactile_gripper/software
+
+# 2. Install both standalone LeRobot plugins
+pip install -e ./lerobot-robot-seeed-b601-paxini-gripper --no-deps
+pip install -e ./lerobot-teleoperator-b601-paxini-meta-quest-3 --no-deps
+```
+
+*(Omit `--no-deps` if your environment does not already have `lerobot`, `motorbridge`, `pin`, `meshcat`, `websockets`, `cryptography`, `scipy`, and `numpy` installed.)*
+
+## Quickstart
+
+### 1. Offline Simulation & Closed-Loop Mock Test (No Hardware Needed)
+
+```bash
+# Dry-run Pinocchio IK + MeshCat 3D preview + Mock B601-RS/PaXini Robot (45 mm virtual object)
+python lerobot-teleoperator-b601-paxini-meta-quest-3/scripts/test_teleop_sim.py \
+  --mock figure8 --with-mock-robot
+```
+
+### 2. Physical Robot Teleoperation (`lerobot-teleoperate`)
+
+```bash
+lerobot-teleoperate \
+  --robot.type=seeed_b601_rs_paxini_follower \
+  --robot.id=b601_rs_paxini \
+  --robot.port=can0 \
+  --robot.can_adapter=socketcan \
+  --robot.max_relative_target=5.0 \
+  --robot.gravity_compensation=true \
+  --teleop.type=b601_paxini_meta_quest_3 \
+  --teleop.id=quest3_leader
+```
+
+Add `--robot.include_tactile_images=true` and `--display_data=true` to stream live `(64, 32, 3)` tactile pad images alongside cameras in Rerun / `lerobot-record`.
+
+### 3. Run Full Test Suites
+
+```bash
+pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-paxini-meta-quest-3/tests -v
+```

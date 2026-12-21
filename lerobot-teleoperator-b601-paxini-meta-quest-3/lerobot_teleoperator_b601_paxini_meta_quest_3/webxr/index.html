@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>reBot B601-RS + PaXini v2 — Meta Quest 3 WebXR Teleop</title>
+  <style>
+    :root {
+      --bg: #0f1318;
+      --card: rgba(20, 26, 34, 0.90);
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #eef3f8;
+      --muted: #9aa7b8;
+      --accent: #22cc66;
+      --precision: #aa66ff;
+      --warn: #ffcc00;
+      --danger: #ff4444;
+      --info: #00bbff;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body {
+      margin: 0; padding: 16px; min-height: 100vh;
+      background: var(--bg); color: var(--text);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+    .panel {
+      width: min(560px, 96vw);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      backdrop-filter: blur(8px);
+    }
+    h1 { margin: 0 0 4px; font-size: 1.2rem; }
+    p.sub { margin: 0 0 12px; color: var(--muted); font-size: 0.88rem; }
+    .row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+    button {
+      flex: 1; min-width: 140px;
+      padding: 11px 14px; border-radius: 10px; border: none;
+      font-size: 0.96rem; font-weight: 600; cursor: pointer;
+      color: #0b1014; background: var(--accent);
+    }
+    button.secondary { background: #303a48; color: var(--text); }
+    button.danger { background: var(--danger); color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    select {
+      padding: 7px 10px; border-radius: 8px;
+      background: #1b222c; color: var(--text); border: 1px solid var(--border);
+      font-size: 0.9rem;
+    }
+    .pill {
+      display: inline-block; padding: 4px 10px; border-radius: 999px;
+      font-size: 0.8rem; font-weight: 600; background: #26303d; color: var(--text);
+    }
+    .pill.ok { background: rgba(34,204,102,0.2); color: var(--accent); }
+    .pill.prec { background: rgba(170,102,255,0.22); color: var(--precision); }
+    .pill.warn { background: rgba(255,204,0,0.2); color: var(--warn); }
+    .pill.err { background: rgba(255,68,68,0.22); color: var(--danger); }
+    .gauge-label {
+      margin: 6px 0 4px; font-size: 0.84rem; display: flex; justify-content: space-between;
+    }
+    .bar-wrap {
+      width: 100%; height: 12px; border-radius: 6px; overflow: hidden;
+      background: #1c242e; border: 1px solid var(--border); position: relative;
+    }
+    .bar-fill {
+      height: 100%; width: 100%; background: var(--info);
+      transition: width 0.04s linear;
+    }
+    .bar-center-tick {
+      position: absolute; left: 50%; top: 0; bottom: 0; width: 2px;
+      background: rgba(255,255,255,0.35);
+    }
+    .bar-finger-dot {
+      position: absolute; top: 1px; bottom: 1px; width: 10px; border-radius: 4px;
+      background: var(--accent); transform: translateX(-50%); left: 50%;
+      transition: left 0.04s linear;
+    }
+    .tactile-box {
+      margin-top: 10px; padding: 8px 10px; border-radius: 10px;
+      background: rgba(12, 18, 26, 0.78); border: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 0.84rem;
+    }
+    .telemetry {
+      margin-top: 10px; padding: 9px 11px; border-radius: 10px;
+      background: rgba(10, 14, 18, 0.72); border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.8rem; line-height: 1.42; white-space: pre-wrap;
+    }
+    .legend {
+      margin-top: 10px; font-size: 0.82rem; color: var(--muted); line-height: 1.45;
+    }
+    canvas#xr-canvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }
+  </style>
+</head>
+<body>
+  <canvas id="xr-canvas"></canvas>
+
+  <div class="panel" id="overlay-root">
+    <h1>reBot B601-RS + PaXini Gripper v2</h1>
+    <p class="sub">Meta Quest 3 WebXR 6-DOF Arm + 3-DOF Tactile Gripper Teleop</p>
+
+    <div class="row">
+      <label for="hand-select">Hand:</label>
+      <select id="hand-select">
+        <option value="right">Right</option>
+        <option value="left">Left</option>
+      </select>
+      <span class="pill warn" id="ws-pill">WS: Connecting...</span>
+      <span class="pill" id="ik-pill">IK: Idle</span>
+      <span class="pill" id="tactile-pill" style="display:none;">Tactile</span>
+    </div>
+
+    <div class="row">
+      <button id="btn-ar" disabled>Start Passthrough AR</button>
+      <button id="btn-vr" class="secondary" disabled>Start VR Fallback</button>
+      <button id="btn-stop" class="danger" style="display:none;">Stop Session</button>
+    </div>
+
+    <div class="gauge-label">
+      <span>Jaw Opening (Thumbstick Y)</span>
+      <span id="gripper-label">102.0 mm</span>
+    </div>
+    <div class="bar-wrap"><div class="bar-fill" id="gripper-bar" style="width: 100%;"></div></div>
+
+    <div class="gauge-label">
+      <span>Finger Rotation (Thumbstick X)</span>
+      <span id="finger-label">L: 0.0° | R: 0.0°</span>
+    </div>
+    <div class="bar-wrap">
+      <div class="bar-center-tick"></div>
+      <div class="bar-finger-dot" id="finger-dot"></div>
+    </div>
+
+    <div class="tactile-box" id="tactile-box">
+      <span>PaXini Normal Force</span>
+      <span id="force-label">L: -- N | R: -- N</span>
+    </div>
+
+    <div class="telemetry" id="telemetry">Waiting for WebXR session...</div>
+
+    <div class="legend">
+      <strong>Controls (Default: Joystick + Precision):</strong><br/>
+      • <strong>Hold Grip</strong>: Deadman clutch — engage 6-DOF arm tracking<br/>
+      • <strong>Thumbstick Up / Down</strong>: Open / close jaws (0–102 mm); release holds<br/>
+      • <strong>Thumbstick Left / Right</strong>: Roll tactile fingers (±88°); release holds<br/>
+      • <strong>Hold Index Trigger</strong>: Precision ("Snail") mode (0.35× speed)<br/>
+      • <strong>Click Thumbstick</strong>: Align forward (+X) to controller pointer<br/>
+      • <strong>A / X</strong>: Smooth return to home · <strong>B / Y</strong>: Pos-only (double-tap: center fingers)
+    </div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const handSelect = document.getElementById("hand-select");
+    if (params.get("hand") === "left" || params.get("hand") === "right") {
+      handSelect.value = params.get("hand");
+    }
+
+    const wsPill = document.getElementById("ws-pill");
+    const ikPill = document.getElementById("ik-pill");
+    const tactilePill = document.getElementById("tactile-pill");
+    const btnAR = document.getElementById("btn-ar");
+    const btnVR = document.getElementById("btn-vr");
+    const btnStop = document.getElementById("btn-stop");
+    const gripperBar = document.getElementById("gripper-bar");
+    const gripperLabel = document.getElementById("gripper-label");
+    const fingerDot = document.getElementById("finger-dot");
+    const fingerLabel = document.getElementById("finger-label");
+    const forceLabel = document.getElementById("force-label");
+    const telemetryEl = document.getElementById("telemetry");
+    const overlayRoot = document.getElementById("overlay-root");
+    const canvas = document.getElementById("xr-canvas");
+
+    let ws = null;
+    let xrSession = null;
+    let xrRefSpace = null;
+    let gl = null;
+    let lastHapticMs = 0;
+    let backendStatus = {};
+
+    function connectWS() {
+      const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+      const url = `${wsProto}//${location.host}/ws`;
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        wsPill.textContent = "WS: Connected";
+        wsPill.className = "pill ok";
+      };
+      ws.onclose = () => {
+        wsPill.textContent = "WS: Reconnecting...";
+        wsPill.className = "pill warn";
+        setTimeout(connectWS, 1000);
+      };
+      ws.onerror = () => {
+        wsPill.textContent = "WS: Error";
+        wsPill.className = "pill err";
+      };
+      ws.onmessage = (ev) => {
+        try {
+          backendStatus = JSON.parse(ev.data);
+          updateStatusUI(backendStatus);
+        } catch (_) {}
+      };
+    }
+
+    function updateStatusUI(st) {
+      if (typeof st.gripper_width_mm === "number") {
+        const pct = Math.max(0, Math.min(100, (st.gripper_width_mm / 102.0) * 100.0));
+        gripperBar.style.width = `${pct.toFixed(0)}%`;
+        gripperLabel.textContent = `${st.gripper_width_mm.toFixed(1)} mm`;
+      }
+      if (typeof st.left_finger_deg === "number" && typeof st.right_finger_deg === "number") {
+        const avgDeg = 0.5 * (st.left_finger_deg + st.right_finger_deg);
+        const pct = Math.max(2, Math.min(98, 50.0 + (avgDeg / 90.0) * 48.0));
+        fingerDot.style.left = `${pct.toFixed(1)}%`;
+        fingerLabel.textContent = `L: ${st.left_finger_deg.toFixed(1)}° | R: ${st.right_finger_deg.toFixed(1)}°`;
+      }
+      if (st.homing) {
+        ikPill.textContent = "IK: Homing";
+        ikPill.className = "pill warn";
+      } else if (!st.clutch) {
+        ikPill.textContent = st.position_only ? "Hold (Pos-Only)" : "Hold (Release Clutch)";
+        ikPill.className = "pill";
+      } else if (st.limit_hit || st.converged === false) {
+        ikPill.textContent = "IK: Limit / Reach!";
+        ikPill.className = "pill err";
+      } else if (st.precision_mode) {
+        ikPill.textContent = st.position_only ? "Precision (Pos-Only)" : "Precision 0.35×";
+        ikPill.className = "pill prec";
+      } else {
+        ikPill.textContent = st.position_only ? "Tracking (Pos-Only)" : "Tracking 6-DOF";
+        ikPill.className = "pill ok";
+      }
+
+      if (typeof st.tactile_left_fz === "number" && typeof st.tactile_right_fz === "number") {
+        forceLabel.textContent = `L: ${st.tactile_left_fz.toFixed(2)} N | R: ${st.tactile_right_fz.toFixed(2)} N`;
+        tactilePill.style.display = "inline-block";
+        if (st.tactile_healthy === false) {
+          tactilePill.textContent = "Tactile FAULT!";
+          tactilePill.className = "pill err";
+        } else if (st.force_guard_active) {
+          tactilePill.textContent = "Force Guard HOLD";
+          tactilePill.className = "pill warn";
+        } else {
+          tactilePill.textContent = "Tactile OK";
+          tactilePill.className = "pill ok";
+        }
+      }
+    }
+
+    async function checkXRSupport() {
+      if (!navigator.xr) {
+        telemetryEl.textContent =
+          "WebXR (navigator.xr) is not available in this browser.\n" +
+          "Open this URL in the Meta Quest 3 Browser over HTTPS or via `adb reverse`.";
+        return;
+      }
+      try {
+        const arOk = await navigator.xr.isSessionSupported("immersive-ar");
+        btnAR.disabled = !arOk;
+        if (!arOk) btnAR.textContent = "AR Unsupported";
+      } catch (_) {}
+      try {
+        const vrOk = await navigator.xr.isSessionSupported("immersive-vr");
+        btnVR.disabled = !vrOk;
+        if (!vrOk) btnVR.textContent = "VR Unsupported";
+      } catch (_) {}
+      telemetryEl.textContent = "Ready. Click Start Passthrough AR on Quest 3.";
+    }
+
+    async function startXR(mode) {
+      if (!navigator.xr || xrSession) return;
+      const options = {
+        optionalFeatures: ["local-floor", "bounded-floor", "dom-overlay"],
+        domOverlay: { root: overlayRoot },
+      };
+      try {
+        xrSession = await navigator.xr.requestSession(mode, options);
+      } catch (e) {
+        xrSession = await navigator.xr.requestSession(mode, {
+          optionalFeatures: ["local-floor"],
+        });
+      }
+
+      xrSession.addEventListener("end", () => {
+        xrSession = null;
+        xrRefSpace = null;
+        btnStop.style.display = "none";
+        btnAR.style.display = "";
+        btnVR.style.display = "";
+        telemetryEl.textContent = "XR session ended.";
+      });
+
+      gl = canvas.getContext("webgl", { xrCompatible: true, alpha: true });
+      await gl.makeXRCompatible();
+      xrSession.updateRenderState({ baseLayer: new XRWebGLLayer(xrSession, gl) });
+
+      try {
+        xrRefSpace = await xrSession.requestReferenceSpace("local-floor");
+      } catch (_) {
+        xrRefSpace = await xrSession.requestReferenceSpace("local");
+      }
+
+      btnAR.style.display = "none";
+      btnVR.style.display = "none";
+      btnStop.style.display = "";
+      xrSession.requestAnimationFrame(onXRFrame);
+    }
+
+    function maybePulseHaptics(gamepad) {
+      if (!gamepad || !gamepad.hapticActuators || gamepad.hapticActuators.length === 0) return;
+      const now = performance.now();
+      const hitLimit = backendStatus.clutch && (backendStatus.limit_hit || backendStatus.converged === false);
+      const hitForceGuard = !!backendStatus.force_guard_active;
+      const maxF = Math.max(backendStatus.tactile_left_fz || 0, backendStatus.tactile_right_fz || 0);
+
+      if (hitForceGuard || hitLimit) {
+        if (now - lastHapticMs > 180) {
+          lastHapticMs = now;
+          try { gamepad.hapticActuators[0].pulse(hitForceGuard ? 0.45 : 0.25, 55); } catch (_) {}
+        }
+      } else if (maxF >= 0.4) {
+        if (now - lastHapticMs > 240) {
+          lastHapticMs = now;
+          const amp = Math.min(0.35, 0.08 + 0.05 * maxF);
+          try { gamepad.hapticActuators[0].pulse(amp, 35); } catch (_) {}
+        }
+      }
+    }
+
+    function onXRFrame(time, frame) {
+      if (!xrSession) return;
+      xrSession.requestAnimationFrame(onXRFrame);
+
+      const layer = xrSession.renderState.baseLayer;
+      if (gl && layer) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      }
+
+      const targetHand = handSelect.value;
+      const viewerPose = frame.getViewerPose(xrRefSpace);
+      let headPos = [0, 0, 0];
+      let headQuat = [0, 0, 0, 1];
+      if (viewerPose) {
+        const t = viewerPose.transform;
+        headPos = [t.position.x, t.position.y, t.position.z];
+        headQuat = [t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w];
+      }
+
+      let activeSource = null;
+      for (const src of xrSession.inputSources) {
+        if (src.handedness === targetHand && (src.gripSpace || src.targetRaySpace)) {
+          activeSource = src;
+          break;
+        }
+      }
+
+      if (!activeSource) {
+        telemetryEl.textContent = `Waiting for ${targetHand} Quest controller...`;
+        return;
+      }
+
+      const space = activeSource.gripSpace || activeSource.targetRaySpace;
+      const pose = frame.getPose(space, xrRefSpace);
+      if (!pose) return;
+
+      const p = pose.transform.position;
+      const q = pose.transform.orientation;
+      let rayQuat = [q.x, q.y, q.z, q.w];
+      if (activeSource.targetRaySpace) {
+        const rayPose = frame.getPose(activeSource.targetRaySpace, xrRefSpace);
+        if (rayPose) {
+          const rq = rayPose.transform.orientation;
+          rayQuat = [rq.x, rq.y, rq.z, rq.w];
+        }
+      }
+      const gp = activeSource.gamepad;
+
+      const trigger = gp && gp.buttons[0] ? gp.buttons[0].value : 0.0;
+      const grip = gp && gp.buttons[1] ? gp.buttons[1].value : 0.0;
+      const buttonStick = gp && gp.buttons[3] ? !!gp.buttons[3].pressed : false;
+      const buttonA = gp && gp.buttons[4] ? !!gp.buttons[4].pressed : false;
+      const buttonB = gp && gp.buttons[5] ? !!gp.buttons[5].pressed : false;
+      const thumbX = gp && gp.axes.length >= 4 ? gp.axes[2] : 0.0;
+      const thumbY = gp && gp.axes.length >= 4 ? gp.axes[3] : 0.0;
+
+      maybePulseHaptics(gp);
+
+      const packet = {
+        type: "controller",
+        hand: targetHand,
+        pos: [p.x, p.y, p.z],
+        quat: [q.x, q.y, q.z, q.w],
+        ray_quat: rayQuat,
+        head_pos: headPos,
+        head_quat: headQuat,
+        grip,
+        trigger,
+        thumbstick: [thumbX, thumbY],
+        button_a: buttonA,
+        button_b: buttonB,
+        button_stick: buttonStick,
+      };
+
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(packet));
+      }
+
+      telemetryEl.textContent =
+        `Hand: ${targetHand} | Clutch: ${grip.toFixed(2)} | Trigger: ${trigger.toFixed(2)}\n` +
+        `Stick: [${thumbX.toFixed(2)}, ${thumbY.toFixed(2)}] | A/X=${buttonA ? 1 : 0} B/Y=${buttonB ? 1 : 0}\n` +
+        `Pos(m): [${p.x.toFixed(3)}, ${p.y.toFixed(3)}, ${p.z.toFixed(3)}]`;
+    }
+
+    btnAR.addEventListener("click", () => startXR("immersive-ar"));
+    btnVR.addEventListener("click", () => startXR("immersive-vr"));
+    btnStop.addEventListener("click", () => xrSession && xrSession.end());
+
+    connectWS();
+    checkXRSupport();
+  </script>
+</body>
+</html>

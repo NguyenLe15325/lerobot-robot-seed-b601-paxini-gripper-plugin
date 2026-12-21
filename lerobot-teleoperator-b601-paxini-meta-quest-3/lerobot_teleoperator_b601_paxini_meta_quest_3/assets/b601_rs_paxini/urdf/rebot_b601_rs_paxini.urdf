@@ -1,0 +1,480 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Combined URDF: Seeed reBot Arm B601 RS (6-DOF) + PaXini Tactile Gripper v2.0.0 (3-DOF)
+
+  Mechanical mount:
+    - Stock Motor 7 (RS-00) and stock RS jaws are removed.
+    - PaXini base.STL includes 2-M7-STATOR (R=28.40 mm, Z=0..9.0 mm) which bolts directly
+      onto joint6's output face (link6, xyz="0 0 0").
+    - rpy="0 0 -1.57079632679" aligns gripper_base_link (+Z forward, +Y up/camera side,
+      +X left claw) with the B601 RS arm base frame at q=0 (+X forward, +Z up, +Y left).
+
+  Joints (nq = nv = 10):
+    0..5 : joint1..joint6       (6x RobStride revolute arm joints)
+    6    : left_slider_joint    (prismatic +X, [0.0, 0.051525] m = half jaw width)
+    7    : left_finger_joint    (revolute +X, [-pi/2, +pi/2] rad, STS3215 ID 2)
+    8    : right_slider_joint   (prismatic -X, [0.0, 0.051525] m, mimics left_slider_joint)
+    9    : right_finger_joint   (revolute +X, [-pi/2, +pi/2] rad, STS3215 ID 3)
+
+  End-effector TCP frame: gripper_tcp_link (Z = +0.15295 m from 2-M7-STATOR bottom face).
+-->
+<robot name="ReBot_Arm_RS_PaXini_v2">
+  <!-- B601-RS finish palette -->
+  <material name="rs_base_black">
+    <color rgba="0.055 0.065 0.060 1" />
+  </material>
+  <material name="rs_motor_black">
+    <color rgba="0.045 0.052 0.049 1" />
+  </material>
+  <material name="rs_pla_black">
+    <color rgba="0.090 0.106 0.102 1" />
+  </material>
+  <material name="rs_wordmark_black">
+    <color rgba="0.010 0.012 0.011 1" />
+  </material>
+  <material name="rs_anodized_silver">
+    <color rgba="0.720 0.760 0.730 1" />
+  </material>
+  <material name="rs_seeed_green">
+    <color rgba="0.725 0.835 0.118 1" />
+  </material>
+
+  <!-- PaXini Tactile Gripper v2.0.0 finish palette -->
+  <material name="paxini_dark_grey">
+    <color rgba="0.28 0.30 0.34 1.0" />
+  </material>
+  <material name="paxini_slate">
+    <color rgba="0.45 0.49 0.56 1.0" />
+  </material>
+  <material name="paxini_sensor">
+    <color rgba="0.18 0.20 0.24 1.0" />
+  </material>
+
+  <!-- ==================== B601-RS 6-DOF ARM ==================== -->
+  <link name="base_link">
+    <inertial>
+      <origin xyz="2.87641888266442E-06 -0.000122302488725115 0.0243376121934547" rpy="0 0 0" />
+      <mass value="1.2013" />
+      <inertia ixx="0.00133040" ixy="0.00000001" ixz="0.00000000" iyy="0.00213119" iyz="0.00000000" izz="0.00275877" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/shared/base_link.STL" />
+      </geometry>
+      <material name="rs_base_black" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/shared/base_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="link1">
+    <inertial>
+      <origin xyz="0.00817652280320541 0.00122584211922395 0.0331419658967293" rpy="0 0 0" />
+      <mass value="0.4658" />
+      <inertia ixx="0.00025207" ixy="0.00000000" ixz="-0.00002832" iyy="0.00015464" iyz="0.00000000" izz="0.00023416" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/shared/link1.STL" />
+      </geometry>
+      <material name="rs_anodized_silver" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/shared/link1.STL" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="joint1" type="revolute">
+    <origin xyz="-0.00034283 -0.00098683 0.075" rpy="0 0 0" />
+    <parent link="base_link" />
+    <child link="link1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-2.8" upper="2.8" effort="36" velocity="50" />
+  </joint>
+
+  <link name="link2">
+    <inertial>
+      <origin xyz="-0.0646343092625248 0.0202916447981769 -0.0271551938501484" rpy="0 0 0" />
+      <mass value="1.9641" />
+      <inertia ixx="0.00073374" ixy="-0.00000043" ixz="0.00000851" iyy="0.01255987" iyz="0.00000128" izz="0.01281387" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/motor_2_3.STL" />
+      </geometry>
+      <material name="rs_motor_black" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/cnc2.STL" />
+      </geometry>
+      <material name="rs_anodized_silver" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/pla2_black.STL" />
+      </geometry>
+      <material name="rs_pla_black" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/pla2_green.STL" />
+      </geometry>
+      <material name="rs_seeed_green" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/shared/link2.STL" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="joint2" type="revolute">
+    <origin xyz="0.020343 0.027237 0.07" rpy="-1.5708 0 0" />
+    <parent link="link1" />
+    <child link="link2" />
+    <axis xyz="0 0 1" />
+    <limit lower="0" upper="3.14" effort="36" velocity="50" />
+  </joint>
+
+  <link name="link3">
+    <inertial>
+      <origin xyz="0.0865212554477486 -0.0398286864925187 -0.0271068687716704" rpy="0 0 0" />
+      <mass value="1.0273" />
+      <inertia ixx="0.00046807" ixy="-0.00003456" ixz="-0.00004260" iyy="0.00632695" iyz="0.00000006" izz="0.00648221" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/cnc3.STL" />
+      </geometry>
+      <material name="rs_anodized_silver" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/motor_4.STL" />
+      </geometry>
+      <material name="rs_motor_black" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/pla3_black_without_seeed_badge.STL" />
+      </geometry>
+      <material name="rs_pla_black" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/pla3_seeed_badge_with_counters.STL" />
+      </geometry>
+      <material name="rs_seeed_green" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/pla3_seeed_wordmark_backing.STL" />
+      </geometry>
+      <material name="rs_wordmark_black" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/pla3_green.STL" />
+      </geometry>
+      <material name="rs_seeed_green" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/shared/link3.STL" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="joint3" type="revolute">
+    <origin xyz="-0.236 0 0" rpy="0 0 0" />
+    <parent link="link2" />
+    <child link="link3" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="36" velocity="50" />
+  </joint>
+
+  <link name="link4">
+    <inertial>
+      <origin xyz="0.0379557618417933 -0.031245154939458 -0.0314111924918381" rpy="0 0 0" />
+      <mass value="0.6781" />
+      <inertia ixx="0.00045986" ixy="0.00024219" ixz="-0.0" iyy="0.00075258" iyz="-0.0" izz="0.00066742" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/motor_5.STL" />
+      </geometry>
+      <material name="rs_motor_black" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/cnc4.STL" />
+      </geometry>
+      <material name="rs_anodized_silver" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/shared/link4.STL" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="joint4" type="revolute">
+    <origin xyz="0.228 -0.072746 0.0045" rpy="0 0 0" />
+    <parent link="link3" />
+    <child link="link4" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-1.57" upper="1.57" effort="14" velocity="40" />
+  </joint>
+
+  <link name="link5">
+    <inertial>
+      <origin xyz="-0.00618756488694402 -0.0116402460850124 0.0380487481818926" rpy="0 0 0" />
+      <mass value="0.5341" />
+      <inertia ixx="7.34238025911107E-05" ixy="1.35700947009798E-08" ixz="-8.58146433770359E-07" iyy="5.5153884237714E-05" iyz="-1.32742144977931E-08" izz="5.29920095811017E-05" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/motor_6.STL" />
+      </geometry>
+      <material name="rs_motor_black" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/cnc5.STL" />
+      </geometry>
+      <material name="rs_anodized_silver" />
+    </visual>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/visual/pla5_green.STL" />
+      </geometry>
+      <material name="rs_seeed_green" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/arm/shared/link5.STL" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="joint5" type="revolute">
+    <origin xyz="0.087 -0.048 -0.03075" rpy="-1.5708 0 0" />
+    <parent link="link4" />
+    <child link="link5" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-1.57" upper="1.57" effort="14" velocity="40" />
+  </joint>
+
+  <!-- Wrist roll output frame (2-M7-STATOR geometry & mass are included in gripper_base_link) -->
+  <link name="link6" />
+
+  <joint name="joint6" type="revolute">
+    <origin xyz="0.0365 0 0.048" rpy="0 1.5708 0" />
+    <parent link="link5" />
+    <child link="link6" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-3.14" upper="3.14" effort="14" velocity="40" />
+  </joint>
+
+  <!-- ==================== PAXINI TACTILE GRIPPER v2.0.0 ==================== -->
+  <joint name="gripper_mount_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 -1.57079632679" />
+    <parent link="link6" />
+    <child link="gripper_base_link" />
+  </joint>
+
+  <link name="gripper_base_link">
+    <inertial>
+      <origin xyz="0 0 0.048" rpy="0 0 0" />
+      <mass value="0.260" />
+      <inertia ixx="0.00028" ixy="0" ixz="0" iyy="0.00095" iyz="0" izz="0.00090" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/paxini/base.STL" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="paxini_dark_grey" />
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0475" rpy="0 0 0" />
+      <geometry>
+        <box size="0.206 0.065 0.095" />
+      </geometry>
+    </collision>
+  </link>
+
+  <!-- Tool Center Point (centered between both tactile pads on the STS3215 shaft axis) -->
+  <joint name="gripper_tcp_joint" type="fixed">
+    <origin xyz="0 0 0.15295" rpy="0 0 0" />
+    <parent link="gripper_base_link" />
+    <child link="gripper_tcp_link" />
+  </joint>
+  <link name="gripper_tcp_link" />
+
+  <!-- Left Claw (+X side, STS3215 ID 2) -->
+  <joint name="left_slider_joint" type="prismatic">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="gripper_base_link" />
+    <child link="left_slider_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="0.0" upper="0.051525" effort="25.0" velocity="0.25" />
+    <dynamics damping="0.5" friction="0.1" />
+  </joint>
+
+  <link name="left_slider_link">
+    <inertial>
+      <origin xyz="0.032 0 0.115" rpy="0 0 0" />
+      <mass value="0.110" />
+      <inertia ixx="0.00010" ixy="0" ixz="0" iyy="0.00014" iyz="0" izz="0.00010" />
+    </inertial>
+    <visual>
+      <origin xyz="-0.051525 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/paxini/left_slider.STL" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="paxini_slate" />
+    </visual>
+    <collision>
+      <origin xyz="0.038 0 0.120" rpy="0 0 0" />
+      <geometry>
+        <box size="0.042 0.045 0.088" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="left_finger_joint" type="revolute">
+    <origin xyz="0 0 0.15295" rpy="0 0 0" />
+    <parent link="left_slider_link" />
+    <child link="left_finger_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-1.57079632679" upper="1.57079632679" effort="3.0" velocity="4.0" />
+    <dynamics damping="0.05" friction="0.02" />
+  </joint>
+
+  <link name="left_finger_link">
+    <inertial>
+      <origin xyz="0.010 0 0" rpy="0 0 0" />
+      <mass value="0.035" />
+      <inertia ixx="0.000012" ixy="0" ixz="0" iyy="0.000010" iyz="0" izz="0.000005" />
+    </inertial>
+    <visual>
+      <origin xyz="-0.051525 0 -0.15295" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/paxini/left_finger.STL" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="paxini_sensor" />
+    </visual>
+    <collision>
+      <origin xyz="0.0098 0 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.0196 0.0255 0.0535" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="left_tactile_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="1.57079632679 0 -1.57079632679" />
+    <parent link="left_finger_link" />
+    <child link="left_tactile_frame" />
+  </joint>
+  <link name="left_tactile_frame" />
+
+  <!-- Right Claw (-X side, STS3215 ID 3) -->
+  <joint name="right_slider_joint" type="prismatic">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="gripper_base_link" />
+    <child link="right_slider_link" />
+    <axis xyz="-1 0 0" />
+    <limit lower="0.0" upper="0.051525" effort="25.0" velocity="0.25" />
+    <mimic joint="left_slider_joint" multiplier="1.0" offset="0.0" />
+    <dynamics damping="0.5" friction="0.1" />
+  </joint>
+
+  <link name="right_slider_link">
+    <inertial>
+      <origin xyz="-0.032 0 0.115" rpy="0 0 0" />
+      <mass value="0.110" />
+      <inertia ixx="0.00010" ixy="0" ixz="0" iyy="0.00014" iyz="0" izz="0.00010" />
+    </inertial>
+    <visual>
+      <origin xyz="0.051525 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/paxini/right_slider.STL" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="paxini_slate" />
+    </visual>
+    <collision>
+      <origin xyz="-0.038 0 0.120" rpy="0 0 0" />
+      <geometry>
+        <box size="0.042 0.045 0.088" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="right_finger_joint" type="revolute">
+    <origin xyz="0 0 0.15295" rpy="0 0 0" />
+    <parent link="right_slider_link" />
+    <child link="right_finger_link" />
+    <axis xyz="1 0 0" />
+    <limit lower="-1.57079632679" upper="1.57079632679" effort="3.0" velocity="4.0" />
+    <dynamics damping="0.05" friction="0.02" />
+  </joint>
+
+  <link name="right_finger_link">
+    <inertial>
+      <origin xyz="-0.010 0 0" rpy="0 0 0" />
+      <mass value="0.035" />
+      <inertia ixx="0.000012" ixy="0" ixz="0" iyy="0.000010" iyz="0" izz="0.000005" />
+    </inertial>
+    <visual>
+      <origin xyz="0.051525 0 -0.15295" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="../meshes/paxini/right_finger.STL" scale="0.001 0.001 0.001" />
+      </geometry>
+      <material name="paxini_sensor" />
+    </visual>
+    <collision>
+      <origin xyz="-0.0098 0 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.0196 0.0255 0.0535" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="right_tactile_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="1.57079632679 0 1.57079632679" />
+    <parent link="right_finger_link" />
+    <child link="right_tactile_frame" />
+  </joint>
+  <link name="right_tactile_frame" />
+</robot>
