@@ -291,12 +291,14 @@ class SeeedB601PaxiniFollowerBase(Robot):
     @property
     def _cameras_ft(self) -> dict[str, tuple[int, int, int]]:
         features: dict[str, tuple[int, int, int]] = {}
-        for cam in self.cameras:
-            cfg = self.config.cameras[cam]
+        for cam_name, cam_obj in self.cameras.items():
+            cfg = self.config.cameras[cam_name]
+            h = getattr(cam_obj, "height", None) or cfg.height
+            w = getattr(cam_obj, "width", None) or cfg.width
             if getattr(cfg, "use_rgb", True):
-                features[cam] = (cfg.height, cfg.width, 3)
+                features[cam_name] = (h, w, 3)
             if getattr(cfg, "use_depth", False):
-                features[f"{cam}_depth"] = (cfg.height, cfg.width, 1)
+                features[f"{cam_name}_depth"] = (h, w, 1)
         return features
 
     @cached_property
@@ -651,11 +653,18 @@ class SeeedB601PaxiniFollowerBase(Robot):
 
     def disable_torque(self) -> None:
         """Disable torque on both the 6 arm motors and the 3 PaXini gripper servos."""
-        if not self.is_connected:
+        if self.bus is None and self.gripper is None:
             raise DeviceNotConnectedError(f"{self} is not connected.")
-        self.bus.disable_all()
-        if self.gripper is not None:
-            self.gripper.set_torque(False)
+        if self.bus is not None:
+            try:
+                self.bus.disable_all()
+            except Exception as exc:
+                logger.warning("bus.disable_all() failed during disable_torque: %s", exc)
+        if self.gripper is not None and not self._gripper_bus_lost:
+            try:
+                self.gripper.set_torque(False)
+            except Exception as exc:
+                logger.warning("gripper.set_torque(False) failed during disable_torque: %s", exc)
         logger.info("%s torque disabled (arm + gripper).", self)
 
     # ------------------------------------------------------------------
@@ -842,7 +851,7 @@ class SeeedB601PaxiniFollowerBase(Robot):
     # ------------------------------------------------------------------
     def safe_zero(self, step_interval_s: float = 0.02, exit_on_complete: bool = True) -> None:
         """Move the 6 arm joints safely back to zero in two stages: (1,4,5,6) then (2,3)."""
-        if not self.is_connected:
+        if self.bus is None:
             raise DeviceNotConnectedError(f"{self} is not connected.")
         if self._in_safe_zero:
             logger.warning("safe_zero skipped: already running.")
@@ -934,6 +943,10 @@ class SeeedB601PaxiniFollowerBase(Robot):
                         time.sleep(step_interval_s)
 
             # Verify joints actually reached near zero instead of silently claiming success.
+            try:
+                self.bus.poll_feedback_once()
+            except Exception:
+                pass
             unfinished: list[str] = []
             for joint in stage_1 + stage_2:
                 st = self.motors[joint].get_state()
@@ -1176,13 +1189,21 @@ class SeeedB601PaxiniFollowerBase(Robot):
         tactile_healthy = self.gripper.is_tactile_healthy(tactile)
         max_f = float(tactile.max_normal_force_n) if tactile_healthy else 0.0
 
-        # 1. Opening wider ALWAYS unlatches and executes immediately.
+        # 1. Opening wider ALWAYS unlatches and executes immediately (skip redundant idle write
+        #    when already unlatched and sitting within deadband of the last commanded width).
         hold_ref = (
             max(cur_w, self._force_guard_hold_mm)
             if (self._force_guard_latched and self._force_guard_hold_mm is not None)
             else cur_w
         )
         if req_w > hold_ref + 0.3:
+            if (
+                not self._force_guard_latched
+                and abs(req_w - self._last_gripper_cmd_mm) < 0.25
+                and abs(cur_w - self._last_gripper_cmd_mm) < 1.5
+            ):
+                self._force_guard_active = False
+                return self._last_gripper_cmd_mm
             self._clear_force_guard_latch()
             if self.config.max_gripper_step_mm is not None and self.config.max_gripper_step_mm > 0.0:
                 step = float(self.config.max_gripper_step_mm)
@@ -1349,7 +1370,7 @@ class SeeedB601PaxiniFollowerBase(Robot):
 
     def send_action(self, action: RobotAction) -> RobotAction:
         """Send 6-DOF arm action (CAN MIT) and 3-DOF PaXini gripper action (FE-URT-1 with force guard)."""
-        if not self.is_connected or self.gripper is None:
+        if self.bus is None or (not self._in_safe_zero and self.gripper is None):
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
         if not self._in_safe_zero:
@@ -1389,7 +1410,12 @@ class SeeedB601PaxiniFollowerBase(Robot):
             goal_present = {
                 name: (g_pos, present_pos.get(name, g_pos)) for name, g_pos in arm_goal_pos.items()
             }
-            arm_goal_pos = ensure_safe_goal_position(goal_present, self.config.max_relative_target)
+            max_rel = (
+                float(self.config.max_relative_target)
+                if isinstance(self.config.max_relative_target, (int, float))
+                else self.config.max_relative_target
+            )
+            arm_goal_pos = ensure_safe_goal_position(goal_present, max_rel)
 
         # Gravity compensation feedforward for RS MIT control.
         gravity_tau = (

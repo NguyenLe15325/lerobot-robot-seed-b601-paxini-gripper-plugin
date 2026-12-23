@@ -420,8 +420,10 @@ lerobot-rollout \
   --robot.gravity_compensation=true \
   --robot.max_relative_target=5.0 \
   --dataset.repo_id="${HF_USER}/rollout_b601_paxini_eval" \
-  --dataset.single_task="Pick up the object and place it in the bin" \
-  --duration=300
+  --dataset.num_episodes=5 \
+  --dataset.episode_time_s=45 \
+  --dataset.reset_time_s=15 \
+  --dataset.single_task="Pick up the object and place it in the bin"
 ```
 
 ### Mode C — Human-in-the-Loop DAgger (`--strategy.type=dagger`) with Meta Quest 3

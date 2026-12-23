@@ -186,7 +186,8 @@ class B601PaxiniMeshcatVisualizer:
             q_full, target_pos, target_rot, ee_pos, ee_rot, status, record_trail, force = frame
             now = time.perf_counter()
             if not force and self._min_dt > 0.0 and (now - self._last_update_t) < self._min_dt:
-                time.sleep(max(0.0, self._min_dt - (now - self._last_update_t)))
+                if self._stop_event.wait(timeout=max(0.0, self._min_dt - (now - self._last_update_t))):
+                    break
                 with self._lock:
                     if self._pending_frame is not None:
                         q_full, target_pos, target_rot, ee_pos, ee_rot, status, record_trail, force = (

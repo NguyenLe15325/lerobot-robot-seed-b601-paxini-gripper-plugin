@@ -231,7 +231,7 @@
       }
       if (typeof st.left_finger_deg === "number" && typeof st.right_finger_deg === "number") {
         const avgDeg = 0.5 * (st.left_finger_deg + st.right_finger_deg);
-        const pct = Math.max(2, Math.min(98, 50.0 + (avgDeg / 90.0) * 48.0));
+        const pct = Math.max(2, Math.min(98, 50.0 + (avgDeg / 160.0) * 48.0));
         fingerDot.style.left = `${pct.toFixed(1)}%`;
         fingerLabel.textContent = `L: ${st.left_finger_deg.toFixed(1)}° | R: ${st.right_finger_deg.toFixed(1)}°`;
       }

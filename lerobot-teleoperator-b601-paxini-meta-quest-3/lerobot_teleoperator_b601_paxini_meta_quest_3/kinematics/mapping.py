@@ -481,8 +481,8 @@ class QuestPoseMapper:
                 )
 
             # Vertical Y = synchronized finger pitch (flight-stick / wrist-tilt convention):
-            #   Push Up/Forward (vy > 0)   -> +deg (fingertips pitch DOWN/forward toward +88 deg)
-            #   Pull Down/Back  (vy < 0)   -> -deg (fingertips pitch UP/back toward -88 deg)
+            #   Push Up/Forward (vy > 0)   -> +deg (fingertips pitch DOWN/forward toward +158 deg)
+            #   Pull Down/Back  (vy < 0)   -> -deg (fingertips pitch UP/back toward -158 deg)
             if allow_finger and vy != 0.0:
                 finger_input_active = True
                 f_sign = -1.0 if self.config.finger_invert else 1.0

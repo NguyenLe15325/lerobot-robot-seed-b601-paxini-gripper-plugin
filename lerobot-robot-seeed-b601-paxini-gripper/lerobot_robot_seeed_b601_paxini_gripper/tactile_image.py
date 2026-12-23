@@ -118,6 +118,8 @@ class TactileImageRenderer:
     def render(self, taxels_n: np.ndarray) -> np.ndarray:
         """Render a (N, 3) taxel force array (N) into an (H, W, 3) uint8 RGB image."""
         arr = np.asarray(taxels_n, dtype=np.float32)
+        if not np.all(np.isfinite(arr)):
+            arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
         if arr.ndim != 2 or arr.shape != (self._n_taxels, 3):
             if self.encoding == "rgb_force":
                 img = np.zeros((self.height, self.width, 3), dtype=np.uint8)

@@ -427,7 +427,14 @@ class B601PaxiniMetaQuest3Teleop(Teleoperator):
         mapped = self._mapper.update(state, now, cur_pos, cur_rot)
 
         self._gripper_width_mm = mapped.gripper_width_mm
-        if mapped.finger_input_active and self._finger_center_active:
+        # Grace window (0.15 s) so slight thumbstick deflection during the click/release itself
+        # does not immediately cancel finger-only homing.
+        if (
+            mapped.finger_input_active
+            and self._finger_center_active
+            and not state.button_stick
+            and (now - self._finger_center_start_t) >= 0.15
+        ):
             self._finger_center_active = False
 
         if mapped.finger_center_requested:

@@ -26,7 +26,7 @@ class B601PaxiniMetaQuest3TeleopConfig(TeleoperatorConfig):
 
     # Output action space formatting:
     # - "seeed_b601_paxini_follower": 6 arm joints in follower degrees + gripper.pos (mm, 0..102)
-    #   + left_finger.pos / right_finger.pos (deg, -88..+88).
+    #   + left_finger.pos / right_finger.pos (deg, -158..+158).
     # - "urdf_deg": raw URDF motor degrees for arm + mm + deg for gripper.
     # - "urdf_rad": raw URDF radians for arm + meters (jaw width) + radians for fingers.
     action_space_mode: ActionSpaceMode = "seeed_b601_paxini_follower"
@@ -55,7 +55,7 @@ class B601PaxiniMetaQuest3TeleopConfig(TeleoperatorConfig):
     #     Thumbstick X = continuous jaw width (Right hand: Right=open / Left=grip;
     #                    Left hand: Left=open / Right=grip),
     #     Hold Index Trigger = Precision "Snail Mode" (precision_scale speed),
-    #     Double-tap B/Y = smoothly center fingers to 0 deg.
+    #     Click Thumbstick = smoothly home fingers to 0 deg (without moving jaw servo).
     # - "trigger_jaws":
     #     Index Trigger = continuous analog jaw width (squeeze closes),
     #     Thumbstick Y = sync finger pitch, Thumbstick X = differential finger roll.
