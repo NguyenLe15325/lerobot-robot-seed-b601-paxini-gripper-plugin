@@ -15,9 +15,9 @@ Supported single-controller profiles:
                              with dominant-axis anti-crosstalk shaping
       * Index Trigger hold : Precision "Snail Mode" (scales arm, jaw & finger speed with
                              seamless re-anchoring so there is never a position jump!)
-      * Thumbstick Click   : lock/align forward (+X) to controller pointer
-      * Button A / X       : smooth home return (arm -> 0, fingers -> 0)
-      * Button B / Y       : single tap toggles orientation lock; double-tap centers fingers to 0 deg
+      * Thumbstick Click   : smooth finger-only home (centers L/R fingers to 0 deg; keeps arm & jaws)
+      * Button A / X       : smooth arm-only home return (arm -> 0; keeps jaw width & finger angles)
+      * Button B / Y       : single tap toggles orientation lock; double-tap aligns forward (+X) to pointer
   - "trigger_jaws":
       * Index Trigger      : continuous analog jaw width (squeeze closes, release opens)
       * Thumbstick Y       : continuous synchronized finger pitch (Up = pitch DOWN, Down = pitch UP)
@@ -343,24 +343,27 @@ class QuestPoseMapper:
                 stale=True,
             )
 
-        # Edge-triggered utility buttons (with double-tap B/Y -> recenter fingers).
+        # Edge-triggered utility buttons:
+        #   - Button A / X       : smooth arm-only home
+        #   - Click Thumbstick   : smooth finger-only home (0 deg, does not move gripping jaw servo)
+        #   - Button B / Y       : single-tap orientation lock; double-tap align forward (+X)
         home_requested = bool(state.button_a and not self._prev_button_a)
-        finger_center_requested = False
+        finger_center_requested = bool(state.button_stick and not self._prev_button_stick)
+        forward_aligned = False
         if state.button_b and not self._prev_button_b:
             if (
                 self._last_button_b_press_t is not None
                 and (now - self._last_button_b_press_t) <= self.config.double_tap_window_s
             ):
-                # Double-tap detected: restore pre-tap orientation lock state & trigger finger recenter!
+                # Double-tap detected: restore pre-tap orientation lock state & align forward (+X)!
                 self._position_only = self._pre_tap_position_only
                 self._last_button_b_press_t = None
-                finger_center_requested = True
+                forward_aligned = True
             else:
                 self._pre_tap_position_only = self._position_only
                 self._position_only = not self._position_only
                 self._last_button_b_press_t = now
 
-        forward_aligned = bool(state.button_stick and not self._prev_button_stick)
         self._prev_button_a = bool(state.button_a)
         self._prev_button_b = bool(state.button_b)
         self._prev_button_stick = bool(state.button_stick)

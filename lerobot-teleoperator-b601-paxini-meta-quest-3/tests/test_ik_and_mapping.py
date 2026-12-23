@@ -225,11 +225,23 @@ def test_precision_mode_reanchors_without_position_jump() -> None:
     assert np.allclose(out3.target_pos, out2.target_pos + np.array([0.0, 0.0, 0.035]), atol=1e-6)
 
 
-def test_double_tap_button_b_recenters_fingers_without_flipping_orientation_lock() -> None:
+def test_thumbstick_click_homes_fingers_and_double_tap_b_aligns_forward() -> None:
     cfg = MapperConfig(double_tap_window_s=0.35)
     mapper = QuestPoseMapper(np.array([0.3, 0.0, 0.25]), np.eye(3), cfg)
 
     t = 1.0
+    # Thumbstick click -> finger-only home trigger (edge-triggered).
+    out_click = mapper.update(
+        ControllerState(connected=True, timestamp=t, button_stick=True),
+        t,
+        np.array([0.3, 0.0, 0.25]),
+        np.eye(3),
+    )
+    assert out_click.finger_center_requested is True
+    assert out_click.home_requested is False
+    assert out_click.forward_aligned is False
+
+    t += 0.1
     out1 = mapper.update(
         ControllerState(connected=True, timestamp=t, button_b=True),
         t,
@@ -237,9 +249,9 @@ def test_double_tap_button_b_recenters_fingers_without_flipping_orientation_lock
         np.eye(3),
     )
     assert out1.position_only is True
-    assert out1.finger_center_requested is False
+    assert out1.forward_aligned is False
 
-    # Release and press again within 0.2s -> double-tap!
+    # Release and press again within 0.2s -> double-tap B/Y aligns forward without flipping lock!
     t += 0.1
     mapper.update(
         ControllerState(connected=True, timestamp=t, button_b=False),
@@ -254,7 +266,8 @@ def test_double_tap_button_b_recenters_fingers_without_flipping_orientation_lock
         np.array([0.3, 0.0, 0.25]),
         np.eye(3),
     )
-    assert out2.finger_center_requested is True
+    assert out2.forward_aligned is True
+    assert out2.finger_center_requested is False
     assert out2.position_only is False  # Restored back to pre-tap state!
 
 

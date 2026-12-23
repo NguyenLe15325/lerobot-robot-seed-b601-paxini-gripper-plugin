@@ -165,13 +165,14 @@ def test_closed_loop_teleop_and_mock_robot_with_force_guard_anti_windup() -> Non
         robot.disconnect()
 
 
-def test_homing_keeps_jaw_width_and_centers_fingers() -> None:
+def test_arm_home_button_and_thumbstick_click_finger_home_are_independent() -> None:
     teleop = B601PaxiniMetaQuest3Teleop(
         B601PaxiniMetaQuest3TeleopConfig(
             id="home_test",
             enable_visualizer=False,
             start_server=False,
             home_duration_s=0.1,
+            finger_center_duration_s=0.1,
             home_opens_gripper=False,
             finger_speed_deg_s=300.0,
             finger_max_step_deg=40.0,
@@ -181,7 +182,26 @@ def test_homing_keeps_jaw_width_and_centers_fingers() -> None:
     )
     teleop.connect()
     try:
-        # Close jaws partially (right hand: stick LEFT) and pitch fingers DOWN (stick UP/Forward).
+        # Move arm away from home, close jaws partially, and pitch fingers DOWN.
+        t = time.monotonic()
+        teleop.inject_controller_state(
+            ControllerState(connected=True, timestamp=t, handedness="right", pos=(0.0, 0.0, 0.0), grip=1.0)
+        )
+        teleop.get_action()
+        for step in range(1, 5):
+            time.sleep(0.02)
+            t = time.monotonic()
+            teleop.inject_controller_state(
+                ControllerState(
+                    connected=True,
+                    timestamp=t,
+                    handedness="right",
+                    pos=(0.0, 0.015 * step, 0.0),
+                    grip=1.0,
+                )
+            )
+            teleop.get_action()
+
         for _ in range(4):
             t = time.monotonic()
             teleop.inject_controller_state(
@@ -198,20 +218,36 @@ def test_homing_keeps_jaw_width_and_centers_fingers() -> None:
             time.sleep(0.03)
 
         saved_w = act["gripper.pos"]
+        saved_l = act["left_finger.pos"]
+        saved_r = act["right_finger.pos"]
         assert saved_w < 95.0
-        assert act["left_finger.pos"] > 5.0
+        assert saved_l > 5.0
+        assert np.linalg.norm(teleop._q_arm) > 0.02
 
-        # Press Button A/X -> arm & fingers return smoothly to 0 while jaw width stays held!
+        # 1. Press Button A/X -> homes ARM ONLY (keeps both jaw width AND finger angles)!
         t = time.monotonic()
         teleop.inject_controller_state(ControllerState(connected=True, timestamp=t, button_a=True))
         teleop.get_action()
         time.sleep(0.14)
         t = time.monotonic()
         teleop.inject_controller_state(ControllerState(connected=True, timestamp=t, button_a=False))
-        act_homed = teleop.get_action()
-        assert np.isclose(act_homed["left_finger.pos"], 0.0, atol=1e-4)
-        assert np.isclose(act_homed["right_finger.pos"], 0.0, atol=1e-4)
-        assert np.isclose(act_homed["gripper.pos"], saved_w, atol=1e-4)
+        act_arm_homed = teleop.get_action()
+        assert np.allclose(teleop._q_arm, 0.0, atol=1e-4)
+        assert np.isclose(act_arm_homed["left_finger.pos"], saved_l, atol=1e-4)
+        assert np.isclose(act_arm_homed["right_finger.pos"], saved_r, atol=1e-4)
+        assert np.isclose(act_arm_homed["gripper.pos"], saved_w, atol=1e-4)
+
+        # 2. Click Thumbstick -> homes FINGERS ONLY to 0 deg (keeps jaw width untouched)!
+        t = time.monotonic()
+        teleop.inject_controller_state(ControllerState(connected=True, timestamp=t, button_stick=True))
+        teleop.get_action()
+        time.sleep(0.14)
+        t = time.monotonic()
+        teleop.inject_controller_state(ControllerState(connected=True, timestamp=t, button_stick=False))
+        act_fingers_homed = teleop.get_action()
+        assert np.isclose(act_fingers_homed["left_finger.pos"], 0.0, atol=1e-4)
+        assert np.isclose(act_fingers_homed["right_finger.pos"], 0.0, atol=1e-4)
+        assert np.isclose(act_fingers_homed["gripper.pos"], saved_w, atol=1e-4)
     finally:
         teleop.disconnect()
 

@@ -58,9 +58,10 @@ class B601PaxiniMetaQuest3Teleop(Teleoperator):
 
     Reads 6-DOF controller pose, deadman clutch (grip), 2-axis thumbstick (finger pitch Y +
     handed jaw open/grip X with anti-crosstalk), Index Trigger (precision snail mode or
-    analog jaws), and utility buttons (A/X=home, B/Y=orientation lock / double-tap=center fingers)
-    over WebXR; solves Pinocchio CLIK at `gripper_tcp_link`; animates all 10 joints in MeshCat;
-    and emits 9-DOF LeRobot actions compatible with `seeed_b601_rs_paxini_follower`.
+    analog jaws), and utility buttons (A/X=arm-only home, Click Thumbstick=finger-only home,
+    B/Y=orientation lock / double-tap=align forward) over WebXR; solves Pinocchio CLIK at
+    `gripper_tcp_link`; animates all 10 joints in MeshCat; and emits 9-DOF LeRobot actions
+    compatible with `seeed_b601_rs_paxini_follower`.
     """
 
     config_class = B601PaxiniMetaQuest3TeleopConfig
@@ -82,15 +83,13 @@ class B601PaxiniMetaQuest3Teleop(Teleoperator):
         self._left_finger_deg = float(config.initial_left_finger_deg)
         self._right_finger_deg = float(config.initial_right_finger_deg)
 
-        # Smooth arm + finger homing interpolation state (Button A/X).
+        # Smooth arm-only homing interpolation state (Button A/X).
         self._homing_active = False
         self._homing_start_t = 0.0
         self._homing_start_q = np.zeros(6, dtype=float)
         self._homing_start_width_mm = float(config.initial_gripper_width_mm)
-        self._homing_start_left_deg = 0.0
-        self._homing_start_right_deg = 0.0
 
-        # Smooth finger recentering interpolation state (Double-tap B/Y).
+        # Smooth finger-only homing interpolation state (Click Thumbstick).
         self._finger_center_active = False
         self._finger_center_start_t = 0.0
         self._finger_center_start_left_deg = 0.0
@@ -391,10 +390,8 @@ class B601PaxiniMetaQuest3Teleop(Teleoperator):
         t = min(1.0, (now - self._homing_start_t) / duration)
         smooth_t = t * t * (3.0 - 2.0 * t)
 
+        # Arm-only homing: never alters rotating finger angles (and keeps jaw width by default).
         self._q_arm = (1.0 - smooth_t) * self._homing_start_q + smooth_t * self._home_q
-        self._left_finger_deg = (1.0 - smooth_t) * self._homing_start_left_deg
-        self._right_finger_deg = (1.0 - smooth_t) * self._homing_start_right_deg
-        self._mapper.sync_finger_angles_deg(self._left_finger_deg, self._right_finger_deg)
 
         if self.config.home_opens_gripper:
             target_w = float(self.config.initial_gripper_width_mm)
@@ -450,12 +447,9 @@ class B601PaxiniMetaQuest3Teleop(Teleoperator):
 
         if mapped.home_requested:
             self._homing_active = True
-            self._finger_center_active = False
             self._homing_start_t = now
             self._homing_start_q = self._q_arm.copy()
             self._homing_start_width_mm = self._gripper_width_mm
-            self._homing_start_left_deg = self._left_finger_deg
-            self._homing_start_right_deg = self._right_finger_deg
             if self._viz is not None:
                 self._viz.clear_trail()
 
