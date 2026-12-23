@@ -18,6 +18,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+viz = [
+    "rerun-sdk>=0.24.0,<0.34.0",
+]
+realsense = [
+    "pyrealsense2; sys_platform != 'darwin'",
+    "pyrealsense2-macosx; sys_platform == 'darwin'",
+]
+all = [
+    "rerun-sdk>=0.24.0,<0.34.0",
+    "pyrealsense2; sys_platform != 'darwin'",
+    "pyrealsense2-macosx; sys_platform == 'darwin'",
+]
 dev = [
     "pytest>=7.0",
 ]

@@ -23,10 +23,10 @@ End-to-end downstream workflow for **Seeed reBot Arm B601 RS + PaXini Tactile Gr
 lerobot-find-cameras opencv
 ```
 
-**Intel RealSense cameras (D405 / D435 / D435i / D455):**
+**Intel RealSense cameras (D405 / D435 / D435i / D455) & Rerun (`--display_data=true`):**
 ```bash
 # One-time SDK install (use pyrealsense2-macosx on macOS)
-pip install pyrealsense2
+pip install "rerun-sdk>=0.24.0,<0.34.0" pyrealsense2
 
 # List connected RealSense serial numbers and supported profiles
 lerobot-find-cameras realsense

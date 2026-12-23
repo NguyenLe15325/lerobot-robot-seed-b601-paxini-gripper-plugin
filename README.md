@@ -22,9 +22,14 @@ pip install -e "/path/to/paxini_tactile_gripper/software[paxini]"
 # 2. Install both standalone LeRobot plugins
 pip install -e ./lerobot-robot-seeed-b601-paxini-gripper --no-deps
 pip install -e ./lerobot-teleoperator-b601-paxini-meta-quest-3 --no-deps
+
+# 3. Install Rerun visualization (--display_data=true) & Intel RealSense D405 SDK
+#    (installed directly so pip does not overwrite a local editable LeRobot install;
+#     on macOS use pyrealsense2-macosx instead of pyrealsense2)
+pip install "rerun-sdk>=0.24.0,<0.34.0" pyrealsense2
 ```
 
-*(Omit `--no-deps` if your environment does not already have `lerobot`, `motorbridge`, `pin`, `meshcat`, `websockets`, `cryptography`, `scipy`, and `numpy` installed.)*
+*(Omit `--no-deps` — or use `pip install -e "./lerobot-robot-seeed-b601-paxini-gripper[all]"` — if your environment does not already have `lerobot`, `motorbridge`, `pin`, `meshcat`, `websockets`, `cryptography`, `scipy`, and `numpy` installed.)*
 
 ## Quickstart
 
