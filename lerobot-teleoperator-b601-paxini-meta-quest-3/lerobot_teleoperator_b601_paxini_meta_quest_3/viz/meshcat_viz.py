@@ -8,10 +8,11 @@ tactile fingers) along with target/achieved TCP triads, state-colored reachabili
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import webbrowser
 from collections import deque
-from typing import Literal
+from typing import Any, Literal
 
 import meshcat
 import meshcat.geometry as mcg
@@ -59,6 +60,13 @@ class B601PaxiniMeshcatVisualizer:
         self._last_color_state: StatusColorName | None = None
         self._trail: deque[np.ndarray] = deque(maxlen=max(2, trail_length))
 
+        # Latest-frame handoff to background render thread so ZMQ never blocks the robot loop.
+        self._lock = threading.Lock()
+        self._pending_frame: tuple[Any, ...] | None = None
+        self._pending_clear_trail = False
+        self._wake_event = threading.Event()
+        self._stop_event = threading.Event()
+
         self._visual_model = pin.buildGeomFromUrdf(
             kinematics.model,
             kinematics.urdf_path,
@@ -87,6 +95,12 @@ class B601PaxiniMeshcatVisualizer:
 
         self.url: str = self._meshcat.url()
         logger.info("MeshCat visualizer ready at %s", self.url)
+        self._worker = threading.Thread(
+            target=self._render_loop,
+            name="b601-paxini-meshcat",
+            daemon=True,
+        )
+        self._worker.start()
         if open_browser:
             try:
                 webbrowser.open(self.url)
@@ -129,12 +143,76 @@ class B601PaxiniMeshcatVisualizer:
         record_trail: bool = False,
         force: bool = False,
     ) -> None:
-        now = time.perf_counter()
-        if not force and self._min_dt > 0.0 and (now - self._last_update_t) < self._min_dt:
+        """Non-blocking latest-frame submit (actual ZMQ draw runs on a background thread)."""
+        if self._stop_event.is_set():
             return
-        self._last_update_t = now
+        frame = (
+            np.asarray(q_full, dtype=float).copy(),
+            None if target_pos is None else np.asarray(target_pos, dtype=float).copy(),
+            None if target_rot is None else np.asarray(target_rot, dtype=float).copy(),
+            None if ee_pos is None else np.asarray(ee_pos, dtype=float).copy(),
+            None if ee_rot is None else np.asarray(ee_rot, dtype=float).copy(),
+            status,
+            bool(record_trail),
+            bool(force),
+        )
+        with self._lock:
+            self._pending_frame = frame
+        self._wake_event.set()
 
-        self._viz.display(np.asarray(q_full, dtype=float))
+    def _render_loop(self) -> None:
+        while not self._stop_event.is_set():
+            self._wake_event.wait(timeout=0.1)
+            self._wake_event.clear()
+            if self._stop_event.is_set():
+                break
+
+            with self._lock:
+                clear_trail = self._pending_clear_trail
+                self._pending_clear_trail = False
+                frame = self._pending_frame
+                self._pending_frame = None
+
+            if clear_trail:
+                self._trail.clear()
+                try:
+                    del self._meshcat["teleop/trail"]
+                except Exception:
+                    pass
+
+            if frame is None:
+                continue
+
+            q_full, target_pos, target_rot, ee_pos, ee_rot, status, record_trail, force = frame
+            now = time.perf_counter()
+            if not force and self._min_dt > 0.0 and (now - self._last_update_t) < self._min_dt:
+                time.sleep(max(0.0, self._min_dt - (now - self._last_update_t)))
+                with self._lock:
+                    if self._pending_frame is not None:
+                        q_full, target_pos, target_rot, ee_pos, ee_rot, status, record_trail, force = (
+                            self._pending_frame
+                        )
+                        self._pending_frame = None
+            self._last_update_t = time.perf_counter()
+
+            try:
+                self._render_frame(
+                    q_full, target_pos, target_rot, ee_pos, ee_rot, status, record_trail
+                )
+            except Exception as exc:
+                logger.debug("MeshCat render skipped after error: %s", exc)
+
+    def _render_frame(
+        self,
+        q_full: np.ndarray,
+        target_pos: np.ndarray | None,
+        target_rot: np.ndarray | None,
+        ee_pos: np.ndarray | None,
+        ee_rot: np.ndarray | None,
+        status: StatusColorName,
+        record_trail: bool,
+    ) -> None:
+        self._viz.display(q_full)
 
         if target_pos is not None:
             rot = np.eye(3) if target_rot is None else target_rot
@@ -160,13 +238,15 @@ class B601PaxiniMeshcatVisualizer:
                         )
 
     def clear_trail(self) -> None:
-        self._trail.clear()
-        try:
-            del self._meshcat["teleop/trail"]
-        except Exception:
-            pass
+        with self._lock:
+            self._pending_clear_trail = True
+        self._wake_event.set()
 
     def close(self) -> None:
+        self._stop_event.set()
+        self._wake_event.set()
+        if self._worker.is_alive():
+            self._worker.join(timeout=1.0)
         try:
             self._meshcat.close()
         except Exception:

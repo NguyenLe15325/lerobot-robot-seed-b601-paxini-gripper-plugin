@@ -330,3 +330,51 @@ def test_wait_for_client_blocks_until_headset_streams(tmp_path) -> None:
     assert not connect_err
     assert teleop.is_connected
     teleop.disconnect()
+
+
+def test_webxr_server_ignores_malformed_and_nan_packets(tmp_path) -> None:
+    server = WebXRServer(host="127.0.0.1", port=0, use_ssl=False, cert_dir=tmp_path, handedness="right")
+    server.start()
+    try:
+        port = server.bound_port
+
+        async def _send_mixed() -> None:
+            async with websockets.connect(f"ws://127.0.0.1:{port}/ws") as ws:
+                # Good frame first
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "controller",
+                            "hand": "right",
+                            "pos": [0.2, 1.1, -0.4],
+                            "quat": [0.0, 0.0, 0.0, 1.0],
+                            "grip": 0.8,
+                            "trigger": 0.1,
+                            "thumbstick": [0.0, 0.0],
+                        }
+                    )
+                )
+                # Malformed short array + NaN string should be ignored without closing WS
+                await ws.send(json.dumps({"type": "controller", "pos": [0.1]}))
+                await ws.send('{"type":"controller","pos":[NaN,0,0],"quat":[0,0,0,1]}')
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "controller",
+                            "hand": "right",
+                            "pos": [0.3, 1.1, -0.4],
+                            "quat": [0.0, 0.0, 0.0, 1.0],
+                            "grip": 0.9,
+                            "trigger": 0.2,
+                            "thumbstick": [0.0, 0.0],
+                        }
+                    )
+                )
+                await asyncio.sleep(0.05)
+
+        asyncio.run(_send_mixed())
+        st = server.get_state()
+        assert np.allclose(st.pos, [0.3, 1.1, -0.4])
+        assert np.isclose(st.grip, 0.9)
+    finally:
+        server.stop()

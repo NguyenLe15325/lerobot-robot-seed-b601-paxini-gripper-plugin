@@ -292,7 +292,13 @@ class B601PaxiniKinematics:
 
             system = J_free @ J_free.T
             system.flat[:: system.shape[0] + 1] += damping
-            dq[free] = step_size * J_free.T @ np.linalg.solve(system, err)
+            try:
+                step_vec = step_size * J_free.T @ np.linalg.solve(system, err)
+            except np.linalg.LinAlgError:
+                return np.zeros(self.model.nv, dtype=float)
+            if not np.all(np.isfinite(step_vec)):
+                return np.zeros(self.model.nv, dtype=float)
+            dq[free] = step_vec
 
             newly_blocked = np.zeros(self.model.nv, dtype=bool)
             for i in range(self.n_arm):

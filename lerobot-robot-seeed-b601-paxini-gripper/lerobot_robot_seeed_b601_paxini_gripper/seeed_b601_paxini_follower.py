@@ -7,7 +7,7 @@ import math
 import time
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any, Literal
+from typing import Any, Callable, Literal, TypeVar
 
 import numpy as np
 from lerobot.cameras import CameraConfig
@@ -19,13 +19,20 @@ from lerobot.robots.utils import ensure_safe_goal_position
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 from paxini_gripper.config import load_config as load_paxini_config
 from paxini_gripper.controller import GripperController, GripperState
+from paxini_gripper.drivers.feetech_bus import FeetechBusError
 from paxini_gripper.drivers.paxini_sensor import PaxiniHighSpeedSensor
+
+try:
+    from serial import SerialException
+except ImportError:  # pragma: no cover
+    SerialException = OSError  # type: ignore[misc, assignment]
 
 from .gravity import compute_generalized_gravity, load_dynamics_model
 from .mock_motorbridge import MockMotorBridgeController
 from .tactile_image import TactileImageEncoding, TactileImageRenderer
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 TactileWrenchFrame = Literal["pad", "base"]
 TactileFaultAction = Literal["hold", "disable"]
@@ -215,6 +222,10 @@ class SeeedB601PaxiniFollowerBase(Robot):
         self._force_guard_req_anchor_mm: float | None = None
         self._tactile_fault_active: bool = False
         self._last_gripper_health_warn_t: float = 0.0
+        self._gripper_bus_lost: bool = False
+        self._consecutive_gripper_errors: int = 0
+        self._consecutive_arm_send_errors: int = 0
+        self._last_arm_fault_warn_t: float = 0.0
 
         self._in_safe_zero = False
         self._emergency_disable_requested = False
@@ -447,6 +458,9 @@ class SeeedB601PaxiniFollowerBase(Robot):
             self._force_guard_hold_mm = None
             self._force_guard_req_anchor_mm = None
             self._tactile_fault_active = bool(self.config.enable_tactile and not st.tactile_healthy)
+            self._gripper_bus_lost = False
+            self._consecutive_gripper_errors = 0
+            self._consecutive_arm_send_errors = 0
         except Exception:
             try:
                 ctrl.close(disable_torque=True)
@@ -651,10 +665,25 @@ class SeeedB601PaxiniFollowerBase(Robot):
             logger.warning("Temperature check poll feedback failed.")
 
         temps: dict[str, float] = {}
+        now = time.monotonic()
+        fault_msgs: list[str] = []
         for motor_name, motor in self.motors.items():
             state = motor.get_state()
             if state is not None:
                 temps[motor_name] = float(state.t_mos)
+                if self.motor_type == "rs" and not self.config.mock_arm:
+                    fault_code = int(getattr(state, "fault_code", 0))
+                    status_code = int(getattr(state, "status_code", 2))
+                    if fault_code != 0 or status_code == 0:
+                        fault_msgs.append(
+                            f"{motor_name}(status={status_code}, fault=0x{fault_code:X})"
+                        )
+        if fault_msgs and (now - self._last_arm_fault_warn_t) >= 2.0:
+            self._last_arm_fault_warn_t = now
+            logger.warning(
+                "[ARM MOTOR FAULT/DISABLED] %s — motor may have tripped CAN watchdog or fault.",
+                ", ".join(fault_msgs),
+            )
         return temps
 
     def _check_motor_temperatures(
@@ -890,13 +919,79 @@ class SeeedB601PaxiniFollowerBase(Robot):
             if _interp_to_zero(stage_2_start, {joint: 0.0 for joint in stage_1}):
                 return
 
-            logger.info("safe_zero done.")
+            # Active settle hold (keeps RS-06 CAN watchdog fed instead of dead sleep).
             if not self.config.mock_arm:
-                time.sleep(2.0)
+                zero_action: RobotAction = {f"{joint}.pos": 0.0 for joint in self.motor_names}
+                hold_steps = max(1, int(round(0.5 / max(step_interval_s, 0.02))))
+                for _ in range(hold_steps):
+                    self.send_action(zero_action)
+                    if step_interval_s > 0.0:
+                        time.sleep(step_interval_s)
+
+            # Verify joints actually reached near zero instead of silently claiming success.
+            unfinished: list[str] = []
+            for joint in stage_1 + stage_2:
+                st = self.motors[joint].get_state()
+                if st is not None:
+                    deg = math.degrees(st.pos)
+                    if abs(deg) > 10.0:
+                        unfinished.append(f"{joint}={deg:.1f}deg")
+            if unfinished:
+                logger.warning(
+                    "safe_zero finished with joints not at zero (%s) — arm may be stalled or disabled!",
+                    ", ".join(unfinished),
+                )
+            else:
+                logger.info("safe_zero done.")
             if exit_on_complete:
                 raise KeyboardInterrupt("safe_zero completed")
         finally:
             self._in_safe_zero = False
+
+    def _call_gripper_io(self, label: str, fn: Callable[[], _T]) -> tuple[bool, _T | None]:
+        """Run a Feetech gripper I/O call with 1-shot retry and graceful USB-drop isolation.
+
+        Never lets a dropped gripper serial packet or USB reset crash the 6-DOF arm mid-air.
+        """
+        if self._gripper_bus_lost:
+            return False, None
+
+        for attempt in range(2):
+            try:
+                res = fn()
+                self._consecutive_gripper_errors = 0
+                return True, res
+            except (SerialException, OSError) as exc:
+                self._gripper_bus_lost = True
+                logger.error(
+                    "[GRIPPER USB LOST] %s failed (%s). Freezing gripper I/O and keeping 6-DOF arm alive "
+                    "so you can safely park the arm and press Ctrl+C.",
+                    label,
+                    exc,
+                )
+                return False, None
+            except FeetechBusError as exc:
+                if attempt == 0:
+                    continue
+                self._consecutive_gripper_errors += 1
+                if self._consecutive_gripper_errors >= 5:
+                    self._gripper_bus_lost = True
+                    logger.error(
+                        "[GRIPPER BUS LOST] %s failed %d consecutive ticks (%s). Freezing gripper I/O "
+                        "and keeping 6-DOF arm alive.",
+                        label,
+                        self._consecutive_gripper_errors,
+                        exc,
+                    )
+                else:
+                    logger.warning(
+                        "[GRIPPER GLITCH] %s dropped after retry (%d/5): %s",
+                        label,
+                        self._consecutive_gripper_errors,
+                        exc,
+                    )
+                return False, None
+        return False, None
 
     # ------------------------------------------------------------------
     # Observation & Action
@@ -930,11 +1025,18 @@ class SeeedB601PaxiniFollowerBase(Robot):
                     obs_dict[f"{motor_name}.torque"] = 0.0
 
         # 2. PaXini 3-DOF Gripper + Tactile state
-        st = self.gripper.get_state()
-        self._last_gripper_state = st
-        self._obs_fresh_for_action = True
-        self._tactile_fault_active = bool(self.config.enable_tactile and not st.tactile_healthy)
-        self._check_gripper_health(st)
+        ok, live_st = self._call_gripper_io("get_state", self.gripper.get_state)
+        if ok and live_st is not None:
+            st = live_st
+            self._last_gripper_state = st
+            self._obs_fresh_for_action = True
+            self._tactile_fault_active = bool(self.config.enable_tactile and not st.tactile_healthy)
+            self._check_gripper_health(st)
+        elif self._last_gripper_state is not None:
+            st = self._last_gripper_state
+            self._obs_fresh_for_action = False
+        else:
+            raise FeetechBusError("Gripper state unavailable and no cached state exists.")
 
         obs_dict[GRIPPER_WIDTH_KEY] = float(st.width_mm)
         obs_dict[LEFT_FINGER_KEY] = float(st.left_finger_deg)
@@ -1016,13 +1118,19 @@ class SeeedB601PaxiniFollowerBase(Robot):
              release threshold AND a new closing command arrives.
         """
         assert self.gripper is not None
+        if self._gripper_bus_lost or not math.isfinite(requested_width_mm):
+            return self._last_gripper_cmd_mm
+
         g_cfg = self.gripper.cfg.servos.gripper
         req_w = max(g_cfg.soft_min_width_mm, min(g_cfg.soft_max_width_mm, float(requested_width_mm)))
 
         if self._obs_fresh_for_action and self._last_gripper_state is not None:
             cur_w = float(self._last_gripper_state.width_mm)
         else:
-            cur_w = float(self.gripper.get_width_mm())
+            ok, w_read = self._call_gripper_io("get_width_mm", self.gripper.get_width_mm)
+            cur_w = float(w_read) if (ok and w_read is not None) else self._last_gripper_cmd_mm
+            if self._gripper_bus_lost:
+                return self._last_gripper_cmd_mm
 
         if not self.config.force_guard:
             self._clear_force_guard_latch()
@@ -1031,12 +1139,19 @@ class SeeedB601PaxiniFollowerBase(Robot):
                 target_w = max(cur_w - step, min(cur_w + step, req_w))
             else:
                 target_w = req_w
-            tick = self.gripper.set_width(
-                target_w,
-                speed=self.config.gripper_speed_ticks_s,
-                acc=self.config.gripper_acc,
-                force_guard=False,
+            if abs(target_w - self._last_gripper_cmd_mm) < 0.25 and abs(cur_w - self._last_gripper_cmd_mm) < 1.0:
+                return self._last_gripper_cmd_mm
+            ok, tick = self._call_gripper_io(
+                "set_width",
+                lambda: self.gripper.set_width(  # type: ignore[union-attr]
+                    target_w,
+                    speed=self.config.gripper_speed_ticks_s,
+                    acc=self.config.gripper_acc,
+                    force_guard=False,
+                ),
             )
+            if not ok or tick is None:
+                return self._last_gripper_cmd_mm
             applied_w = float(self.gripper.kin.tick_to_width_mm(tick))
             self._last_gripper_cmd_mm = applied_w
             return applied_w
@@ -1059,13 +1174,18 @@ class SeeedB601PaxiniFollowerBase(Robot):
                 target_w = min(cur_w + step, req_w)
             else:
                 target_w = req_w
-            tick = self.gripper.set_width(
-                target_w,
-                speed=self.config.gripper_speed_ticks_s,
-                acc=self.config.gripper_acc,
-                force_guard=True,
-                max_force_n=eff_force_limit,
+            ok, tick = self._call_gripper_io(
+                "set_width(open)",
+                lambda: self.gripper.set_width(  # type: ignore[union-attr]
+                    target_w,
+                    speed=self.config.gripper_speed_ticks_s,
+                    acc=self.config.gripper_acc,
+                    force_guard=True,
+                    max_force_n=eff_force_limit,
+                ),
             )
+            if not ok or tick is None:
+                return self._last_gripper_cmd_mm
             applied_w = float(self.gripper.kin.tick_to_width_mm(tick))
             self._last_gripper_cmd_mm = applied_w
             return applied_w
@@ -1076,13 +1196,18 @@ class SeeedB601PaxiniFollowerBase(Robot):
             self._force_guard_active = True
             if req_w < cur_w - 0.2:
                 self._force_guard_latched = False
-                tick = self.gripper.set_width(
-                    req_w,
-                    speed=self.config.gripper_speed_ticks_s,
-                    acc=self.config.gripper_acc,
-                    force_guard=True,
-                    max_force_n=eff_force_limit,
+                ok, tick = self._call_gripper_io(
+                    "set_width(tactile_fault)",
+                    lambda: self.gripper.set_width(  # type: ignore[union-attr]
+                        req_w,
+                        speed=self.config.gripper_speed_ticks_s,
+                        acc=self.config.gripper_acc,
+                        force_guard=True,
+                        max_force_n=eff_force_limit,
+                    ),
                 )
+                if not ok or tick is None:
+                    return self._last_gripper_cmd_mm
                 applied_w = float(self.gripper.kin.tick_to_width_mm(tick))
                 self._last_gripper_cmd_mm = applied_w
                 return applied_w
@@ -1109,16 +1234,20 @@ class SeeedB601PaxiniFollowerBase(Robot):
                 # existing servo holding goal so elastic preload is preserved without rebound.
                 overshoot_thresh = eff_force_limit * float(self.config.force_guard_overshoot_ratio)
                 if max_f >= overshoot_thresh:
-                    tick = self.gripper.set_width(
-                        cur_w,
-                        speed=int(self.config.contact_speed_ticks_s),
-                        acc=self.config.gripper_acc,
-                        force_guard=False,
+                    ok, tick = self._call_gripper_io(
+                        "set_width(overshoot_hold)",
+                        lambda: self.gripper.set_width(  # type: ignore[union-attr]
+                            cur_w,
+                            speed=int(self.config.contact_speed_ticks_s),
+                            acc=self.config.gripper_acc,
+                            force_guard=False,
+                        ),
                     )
-                    hold_w = float(self.gripper.kin.tick_to_width_mm(tick))
-                    self._force_guard_hold_mm = hold_w
-                    self._last_gripper_cmd_mm = hold_w
-                    return hold_w
+                    if ok and tick is not None:
+                        hold_w = float(self.gripper.kin.tick_to_width_mm(tick))
+                        self._force_guard_hold_mm = hold_w
+                        self._last_gripper_cmd_mm = hold_w
+                        return hold_w
 
                 return float(self._force_guard_hold_mm if self._force_guard_hold_mm is not None else cur_w)
 
@@ -1132,13 +1261,16 @@ class SeeedB601PaxiniFollowerBase(Robot):
             overshoot_thresh = eff_force_limit * float(self.config.force_guard_overshoot_ratio)
             deep_goal_queued = self._last_gripper_cmd_mm < cur_w - 1.2
             if max_f >= overshoot_thresh or deep_goal_queued:
-                tick = self.gripper.set_width(
-                    cur_w,
-                    speed=int(self.config.contact_speed_ticks_s),
-                    acc=self.config.gripper_acc,
-                    force_guard=False,
+                ok, tick = self._call_gripper_io(
+                    "set_width(latch_hold)",
+                    lambda: self.gripper.set_width(  # type: ignore[union-attr]
+                        cur_w,
+                        speed=int(self.config.contact_speed_ticks_s),
+                        acc=self.config.gripper_acc,
+                        force_guard=False,
+                    ),
                 )
-                hold_w = float(self.gripper.kin.tick_to_width_mm(tick))
+                hold_w = float(self.gripper.kin.tick_to_width_mm(tick)) if (ok and tick is not None) else cur_w
             else:
                 # Feathered gently into contact: preserve the tiny (<= 1.2 mm) holding preload.
                 hold_w = float(max(cur_w - 1.2, min(self._last_gripper_cmd_mm, cur_w)))
@@ -1148,6 +1280,16 @@ class SeeedB601PaxiniFollowerBase(Robot):
             return hold_w
 
         # 5. Closing (below force limit) or stationary hold: apply contact-aware feathering.
+        # Skip redundant UART round-trip when idle at target in free air (reduces FE-URT-1 traffic).
+        if (
+            not closing
+            and max_f < float(self.config.contact_slowdown_force_n)
+            and abs(req_w - self._last_gripper_cmd_mm) < 0.25
+            and abs(cur_w - self._last_gripper_cmd_mm) < 1.0
+        ):
+            self._force_guard_active = False
+            return self._last_gripper_cmd_mm
+
         cmd_speed = self.config.gripper_speed_ticks_s
         if closing and max_f >= float(self.config.contact_slowdown_force_n):
             span = max(eff_force_limit - float(self.config.contact_slowdown_force_n), 1e-6)
@@ -1166,13 +1308,18 @@ class SeeedB601PaxiniFollowerBase(Robot):
         else:
             target_w = req_w
 
-        tick = self.gripper.set_width(
-            target_w,
-            speed=cmd_speed,
-            acc=self.config.gripper_acc,
-            force_guard=True,
-            max_force_n=eff_force_limit,
+        ok, tick = self._call_gripper_io(
+            "set_width",
+            lambda: self.gripper.set_width(  # type: ignore[union-attr]
+                target_w,
+                speed=cmd_speed,
+                acc=self.config.gripper_acc,
+                force_guard=True,
+                max_force_n=eff_force_limit,
+            ),
         )
+        if not ok or tick is None:
+            return self._last_gripper_cmd_mm
         applied_w = float(self.gripper.kin.tick_to_width_mm(tick))
         if closing and applied_w > target_w + 0.5:
             # Clamped inside GripperController (e.g., emergency STS3250 jam) -> latch cleanly too.
@@ -1197,13 +1344,17 @@ class SeeedB601PaxiniFollowerBase(Robot):
                 context="send_action",
             )
 
-        # Split arm keys vs gripper keys cleanly so unknown keys never pollute motor commands.
+        # Split arm keys vs gripper keys cleanly so unknown/NaN keys never pollute motor commands.
         arm_goal_pos: dict[str, float] = {}
         for motor_name in self.motor_names:
             key = f"{motor_name}.pos"
             if key in action:
+                raw_val = float(action[key])
+                if not math.isfinite(raw_val):
+                    logger.warning("Ignoring non-finite action %s=%r.", key, raw_val)
+                    continue
                 direction = self.config.joint_directions.get(motor_name, 1.0)
-                pos_deg = float(action[key]) * direction
+                pos_deg = raw_val * direction
                 if motor_name in self.config.joint_limits:
                     lo, hi = self.config.joint_limits[motor_name]
                     pos_deg = max(lo, min(hi, pos_deg))
@@ -1213,8 +1364,9 @@ class SeeedB601PaxiniFollowerBase(Robot):
         if "wrist_yaw" in self.motors and "wrist_yaw" not in arm_goal_pos and not self._in_safe_zero:
             arm_goal_pos["wrist_yaw"] = 0.0
 
-        # Arm per-step relative target safety cap.
-        if self.config.max_relative_target is not None and arm_goal_pos:
+        # Arm per-step relative target safety cap (bypassed inside safe_zero's own 0.5 deg/tick ramp
+        # so gravity + max_relative_target cannot freeze the arm mid-air during shutdown).
+        if self.config.max_relative_target is not None and arm_goal_pos and not self._in_safe_zero:
             present_pos: dict[str, float] = {}
             for motor_name, motor in self.motors.items():
                 state = motor.get_state()
@@ -1231,23 +1383,37 @@ class SeeedB601PaxiniFollowerBase(Robot):
             else {}
         )
 
-        # Dispatch 6 arm motors.
+        # Dispatch 6 arm motors (isolate transient per-motor CAN errors; abort after 5 consecutive ticks).
+        tick_can_err: Exception | None = None
         for motor_name, position_degrees in arm_goal_pos.items():
             motor = self.motors.get(motor_name)
-            if motor is None:
+            if motor is None or not math.isfinite(position_degrees):
                 continue
             pos_rad = math.radians(position_degrees)
-            if self.motor_type == "rs":
-                if self.config.gravity_compensation:
-                    kp = getattr(self.config, "gravity_mit_kp", {}).get(motor_name, 0.0)
-                    kd = getattr(self.config, "gravity_mit_kd", {}).get(motor_name, 0.0)
+            try:
+                if self.motor_type == "rs":
+                    if self.config.gravity_compensation:
+                        kp = getattr(self.config, "gravity_mit_kp", {}).get(motor_name, 0.0)
+                        kd = getattr(self.config, "gravity_mit_kd", {}).get(motor_name, 0.0)
+                    else:
+                        kp = getattr(self.config, "mit_kp", {}).get(motor_name, 0.0)
+                        kd = getattr(self.config, "mit_kd", {}).get(motor_name, 0.0)
+                    tau = gravity_tau.get(motor_name, 0.0)
+                    motor.send_mit(pos_rad, 0.0, kp, kd, tau)
                 else:
-                    kp = getattr(self.config, "mit_kp", {}).get(motor_name, 0.0)
-                    kd = getattr(self.config, "mit_kd", {}).get(motor_name, 0.0)
-                tau = gravity_tau.get(motor_name, 0.0)
-                motor.send_mit(pos_rad, 0.0, kp, kd, tau)
-            else:
-                motor.send_pos_vel(pos_rad, 32.0)
+                    motor.send_pos_vel(pos_rad, 32.0)
+            except Exception as exc:
+                tick_can_err = exc
+                logger.warning("CAN send failed for %s: %s", motor_name, exc)
+
+        if tick_can_err is not None:
+            self._consecutive_arm_send_errors += 1
+            if self._consecutive_arm_send_errors >= 5:
+                raise RuntimeError(
+                    f"Arm CAN send failed {self._consecutive_arm_send_errors} consecutive ticks"
+                ) from tick_can_err
+        else:
+            self._consecutive_arm_send_errors = 0
 
         applied_action: dict[str, float] = {
             f"{motor}.pos": val for motor, val in arm_goal_pos.items()
@@ -1264,43 +1430,70 @@ class SeeedB601PaxiniFollowerBase(Robot):
             )
 
         if has_left or has_right:
-            lf_cfg = self.gripper.cfg.servos.left_finger
-            rf_cfg = self.gripper.cfg.servos.right_finger
-            if self._obs_fresh_for_action and self._last_gripper_state is not None:
-                cur_l = float(self._last_gripper_state.left_finger_deg)
-                cur_r = float(self._last_gripper_state.right_finger_deg)
+            if self._gripper_bus_lost:
+                if has_left:
+                    applied_action[LEFT_FINGER_KEY] = self._last_left_finger_cmd_deg
+                if has_right:
+                    applied_action[RIGHT_FINGER_KEY] = self._last_right_finger_cmd_deg
             else:
-                ang = self.gripper.get_finger_angles()
-                cur_l = float(ang.left_deg)
-                cur_r = float(ang.right_deg)
+                lf_cfg = self.gripper.cfg.servos.left_finger
+                rf_cfg = self.gripper.cfg.servos.right_finger
+                if self._obs_fresh_for_action and self._last_gripper_state is not None:
+                    cur_l = float(self._last_gripper_state.left_finger_deg)
+                    cur_r = float(self._last_gripper_state.right_finger_deg)
+                else:
+                    ok, ang = self._call_gripper_io("get_finger_angles", self.gripper.get_finger_angles)
+                    if ok and ang is not None:
+                        cur_l, cur_r = float(ang.left_deg), float(ang.right_deg)
+                    else:
+                        cur_l, cur_r = self._last_left_finger_cmd_deg, self._last_right_finger_cmd_deg
 
-            req_l = float(action[LEFT_FINGER_KEY]) if has_left else cur_l
-            req_r = float(action[RIGHT_FINGER_KEY]) if has_right else cur_r
-            req_l = max(lf_cfg.soft_min_deg, min(lf_cfg.soft_max_deg, req_l))
-            req_r = max(rf_cfg.soft_min_deg, min(rf_cfg.soft_max_deg, req_r))
+                raw_l = float(action[LEFT_FINGER_KEY]) if has_left else cur_l
+                raw_r = float(action[RIGHT_FINGER_KEY]) if has_right else cur_r
+                req_l = raw_l if math.isfinite(raw_l) else cur_l
+                req_r = raw_r if math.isfinite(raw_r) else cur_r
+                req_l = max(lf_cfg.soft_min_deg, min(lf_cfg.soft_max_deg, req_l))
+                req_r = max(rf_cfg.soft_min_deg, min(rf_cfg.soft_max_deg, req_r))
 
-            if self.config.max_finger_step_deg is not None and self.config.max_finger_step_deg > 0.0:
-                f_step = float(self.config.max_finger_step_deg)
-                target_l = max(cur_l - f_step, min(cur_l + f_step, req_l))
-                target_r = max(cur_r - f_step, min(cur_r + f_step, req_r))
-            else:
-                target_l = req_l
-                target_r = req_r
+                if self.config.max_finger_step_deg is not None and self.config.max_finger_step_deg > 0.0:
+                    f_step = float(self.config.max_finger_step_deg)
+                    target_l = max(cur_l - f_step, min(cur_l + f_step, req_l))
+                    target_r = max(cur_r - f_step, min(cur_r + f_step, req_r))
+                else:
+                    target_l = req_l
+                    target_r = req_r
 
-            l_tick, r_tick = self.gripper.set_finger_angles(
-                target_l,
-                target_r,
-                speed=self.config.gripper_speed_ticks_s,
-                acc=self.config.gripper_acc,
-            )
-            applied_l = float(self.gripper.kin.tick_to_finger_deg("left", l_tick))
-            applied_r = float(self.gripper.kin.tick_to_finger_deg("right", r_tick))
-            self._last_left_finger_cmd_deg = applied_l
-            self._last_right_finger_cmd_deg = applied_r
-            if has_left:
-                applied_action[LEFT_FINGER_KEY] = applied_l
-            if has_right:
-                applied_action[RIGHT_FINGER_KEY] = applied_r
+                # Skip redundant finger UART writes when targets have not changed.
+                if (
+                    abs(target_l - self._last_left_finger_cmd_deg) < 0.25
+                    and abs(target_r - self._last_right_finger_cmd_deg) < 0.25
+                ):
+                    applied_l = self._last_left_finger_cmd_deg
+                    applied_r = self._last_right_finger_cmd_deg
+                else:
+                    ok, ticks = self._call_gripper_io(
+                        "set_finger_angles",
+                        lambda: self.gripper.set_finger_angles(  # type: ignore[union-attr]
+                            target_l,
+                            target_r,
+                            speed=self.config.gripper_speed_ticks_s,
+                            acc=self.config.gripper_acc,
+                        ),
+                    )
+                    if ok and ticks is not None:
+                        l_tick, r_tick = ticks
+                        applied_l = float(self.gripper.kin.tick_to_finger_deg("left", l_tick))
+                        applied_r = float(self.gripper.kin.tick_to_finger_deg("right", r_tick))
+                        self._last_left_finger_cmd_deg = applied_l
+                        self._last_right_finger_cmd_deg = applied_r
+                    else:
+                        applied_l = self._last_left_finger_cmd_deg
+                        applied_r = self._last_right_finger_cmd_deg
+
+                if has_left:
+                    applied_action[LEFT_FINGER_KEY] = applied_l
+                if has_right:
+                    applied_action[RIGHT_FINGER_KEY] = applied_r
 
         self._obs_fresh_for_action = False
         return applied_action
@@ -1327,7 +1520,11 @@ class SeeedB601PaxiniFollowerBase(Robot):
         # Safe PaXini gripper shutdown (avoid dropping grasped objects unexpectedly).
         if self.gripper is not None:
             try:
-                if not self._skip_safe_zero_on_disconnect and self.gripper.torque_enabled:
+                if (
+                    not self._gripper_bus_lost
+                    and not self._skip_safe_zero_on_disconnect
+                    and self.gripper.torque_enabled
+                ):
                     st = self.gripper.get_state()
                     holding_object = (
                         st.tactile_healthy
@@ -1359,18 +1556,34 @@ class SeeedB601PaxiniFollowerBase(Robot):
                     pass
                 self.gripper = None
 
-        for motor in self.motors.values():
-            if self.config.disable_torque_on_disconnect:
-                motor.disable()
-            motor.clear_error()
-            motor.close()
+        for motor_name, motor in self.motors.items():
+            try:
+                if self.config.disable_torque_on_disconnect:
+                    motor.disable()
+                motor.clear_error()
+            except Exception as exc:
+                logger.warning("Error disabling motor %s during disconnect: %s", motor_name, exc)
+            finally:
+                try:
+                    motor.close()
+                except Exception:
+                    pass
 
-        self.bus.close()
+        try:
+            self.bus.close()
+        except Exception as exc:
+            logger.warning("Error closing arm CAN bus during disconnect: %s", exc)
         self.bus = None
         self.motors.clear()
 
-        for cam in self.cameras.values():
-            cam.disconnect()
+        for cam_name, cam in self.cameras.items():
+            try:
+                cam.disconnect()
+            except Exception as exc:
+                logger.warning("Error disconnecting camera %s: %s", cam_name, exc)
 
         self._emergency_disable_requested = False
+        self._gripper_bus_lost = False
+        self._consecutive_gripper_errors = 0
+        self._consecutive_arm_send_errors = 0
         logger.info("%s disconnected.", self)

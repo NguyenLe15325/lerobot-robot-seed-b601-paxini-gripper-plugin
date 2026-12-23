@@ -323,3 +323,98 @@ def test_connect_homes_gripper_before_enabling_arm_motors() -> None:
             assert motor.last_cmd.get("kd", 0.0) > 0.0
     finally:
         robot.disconnect()
+
+
+def test_gripper_glitch_retry_and_usb_drop_keeps_arm_alive() -> None:
+    """Transient FeetechBusError retries once and recovers; hard USB drop isolates gripper
+    and keeps the 6-DOF arm controllable instead of crashing mid-air."""
+    from paxini_gripper.drivers.feetech_bus import FeetechBusError
+
+    robot = _make_mock_robot()
+    robot.connect()
+    try:
+        assert robot.gripper is not None
+        orig_set_width = robot.gripper.set_width
+        calls = {"n": 0}
+
+        def flaky_once(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise FeetechBusError("No response from servo ID 1 on COM12.")
+            return orig_set_width(*args, **kwargs)
+
+        robot.gripper.set_width = flaky_once  # type: ignore[method-assign]
+        # 1. Single missed packet -> automatically retried and succeeds!
+        applied = robot.send_action({"shoulder_pan.pos": 10.0, "gripper.pos": 80.0})
+        assert calls["n"] == 2
+        assert robot._gripper_bus_lost is False
+        assert applied["gripper.pos"] < 100.0
+
+        # 2. Hard USB drop (OSError / SerialException) -> gripper freezes, arm stays alive!
+        def usb_dead(*args, **kwargs):
+            raise OSError("WriteFile failed (Access is denied)")
+
+        robot.gripper.get_state = usb_dead  # type: ignore[method-assign]
+        robot.gripper.set_width = usb_dead  # type: ignore[method-assign]
+        obs = robot.get_observation()
+        assert robot._gripper_bus_lost is True
+        assert "shoulder_pan.pos" in obs and "gripper.pos" in obs
+
+        # Arm continues tracking normally despite dead gripper USB!
+        arm_applied = robot.send_action({"shoulder_pan.pos": 25.0, "gripper.pos": 50.0})
+        assert abs(arm_applied["shoulder_pan.pos"] - 25.0) < 1e-6
+    finally:
+        # Disconnect must also succeed cleanly with dead gripper USB.
+        robot.disconnect()
+
+
+def test_idle_gripper_writes_skipped_and_nan_actions_rejected() -> None:
+    """Redundant gripper UART writes are skipped when idle, and NaN commands never reach motors."""
+    robot = _make_mock_robot()
+    robot.connect()
+    try:
+        assert robot.gripper is not None
+        counts = {"width": 0, "fingers": 0}
+        orig_w = robot.gripper.set_width
+        orig_f = robot.gripper.set_finger_angles
+
+        def count_w(*a, **kw):
+            counts["width"] += 1
+            return orig_w(*a, **kw)
+
+        def count_f(*a, **kw):
+            counts["fingers"] += 1
+            return orig_f(*a, **kw)
+
+        robot.gripper.set_width = count_w  # type: ignore[method-assign]
+        robot.gripper.set_finger_angles = count_f  # type: ignore[method-assign]
+
+        # Holding exact startup neutral (102 mm, 0 deg, 0 deg) should emit ZERO redundant writes.
+        for _ in range(5):
+            robot.get_observation()
+            robot.send_action({"gripper.pos": 102.0, "left_finger.pos": 0.0, "right_finger.pos": 0.0})
+        assert counts["width"] == 0
+        assert counts["fingers"] == 0
+
+        # NaN commands must be ignored cleanly without touching motors.
+        prev_pan_cmd = robot.motors["shoulder_pan"].last_cmd["pos"]
+        robot.send_action({"shoulder_pan.pos": float("nan"), "gripper.pos": float("nan")})
+        assert math.isfinite(robot.motors["shoulder_pan"].last_cmd["pos"])
+        assert robot.motors["shoulder_pan"].last_cmd["pos"] == prev_pan_cmd
+    finally:
+        robot.disconnect()
+
+
+def test_safe_zero_bypasses_max_relative_target() -> None:
+    """safe_zero already interpolates smoothly and must not be frozen by max_relative_target."""
+    robot = _make_mock_robot(max_relative_target=0.5)
+    robot.connect()
+    try:
+        robot.motors["shoulder_lift"].state.pos = math.radians(60.0)
+        robot.motors["elbow_flex"].state.pos = math.radians(60.0)
+        robot.safe_zero(step_interval_s=0.0, exit_on_complete=False)
+        assert abs(math.degrees(robot.motors["shoulder_lift"].state.pos)) < 2.0
+        assert abs(math.degrees(robot.motors["elbow_flex"].state.pos)) < 2.0
+    finally:
+        robot._skip_safe_zero_on_disconnect = True
+        robot.disconnect()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import ssl
 import threading
 import time
@@ -205,52 +206,61 @@ class WebXRServer:
                 except json.JSONDecodeError:
                     continue
 
-                if data.get("type") != "controller":
+                if not isinstance(data, dict) or data.get("type") != "controller":
                     continue
 
-                pos = data.get("pos") or [0.0, 0.0, 0.0]
-                quat = data.get("quat") or [0.0, 0.0, 0.0, 1.0]
-                ray_quat = data.get("ray_quat")
-                head_pos = data.get("head_pos") or [0.0, 0.0, 0.0]
-                head_quat = data.get("head_quat") or [0.0, 0.0, 0.0, 1.0]
-                thumb = data.get("thumbstick") or [0.0, 0.0]
+                try:
+                    pos = data.get("pos") or [0.0, 0.0, 0.0]
+                    quat = data.get("quat") or [0.0, 0.0, 0.0, 1.0]
+                    ray_quat = data.get("ray_quat")
+                    head_pos = data.get("head_pos") or [0.0, 0.0, 0.0]
+                    head_quat = data.get("head_quat") or [0.0, 0.0, 0.0, 1.0]
+                    thumb = data.get("thumbstick") or [0.0, 0.0]
+
+                    pos_t = (float(pos[0]), float(pos[1]), float(pos[2]))
+                    quat_t = (float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3]))
+                    ray_t = (
+                        (
+                            float(ray_quat[0]),
+                            float(ray_quat[1]),
+                            float(ray_quat[2]),
+                            float(ray_quat[3]),
+                        )
+                        if ray_quat is not None
+                        else None
+                    )
+                    head_pos_t = (float(head_pos[0]), float(head_pos[1]), float(head_pos[2]))
+                    head_quat_t = (
+                        float(head_quat[0]),
+                        float(head_quat[1]),
+                        float(head_quat[2]),
+                        float(head_quat[3]),
+                    )
+                    thumb_t = (float(thumb[0]), float(thumb[1]))
+                    grip_v = float(data.get("grip", 0.0))
+                    trig_v = float(data.get("trigger", 0.0))
+                except (IndexError, TypeError, ValueError):
+                    continue
+
+                nums = (*pos_t, *quat_t, *head_pos_t, *head_quat_t, *thumb_t, grip_v, trig_v)
+                if not all(math.isfinite(v) for v in nums) or (
+                    ray_t is not None and not all(math.isfinite(v) for v in ray_t)
+                ):
+                    continue
 
                 with self._lock:
                     self._state = ControllerState(
                         connected=True,
                         timestamp=time.monotonic(),
                         handedness=str(data.get("hand", self.handedness)),
-                        pos=(float(pos[0]), float(pos[1]), float(pos[2])),
-                        quat_xyzw=(
-                            float(quat[0]),
-                            float(quat[1]),
-                            float(quat[2]),
-                            float(quat[3]),
-                        ),
-                        ray_quat_xyzw=(
-                            (
-                                float(ray_quat[0]),
-                                float(ray_quat[1]),
-                                float(ray_quat[2]),
-                                float(ray_quat[3]),
-                            )
-                            if ray_quat is not None
-                            else None
-                        ),
-                        head_pos=(
-                            float(head_pos[0]),
-                            float(head_pos[1]),
-                            float(head_pos[2]),
-                        ),
-                        head_quat_xyzw=(
-                            float(head_quat[0]),
-                            float(head_quat[1]),
-                            float(head_quat[2]),
-                            float(head_quat[3]),
-                        ),
-                        grip=float(data.get("grip", 0.0)),
-                        trigger=float(data.get("trigger", 0.0)),
-                        thumbstick=(float(thumb[0]), float(thumb[1])),
+                        pos=pos_t,
+                        quat_xyzw=quat_t,
+                        ray_quat_xyzw=ray_t,
+                        head_pos=head_pos_t,
+                        head_quat_xyzw=head_quat_t,
+                        grip=grip_v,
+                        trigger=trig_v,
+                        thumbstick=thumb_t,
                         button_a=bool(data.get("button_a", False)),
                         button_b=bool(data.get("button_b", False)),
                         button_stick=bool(data.get("button_stick", False)),
