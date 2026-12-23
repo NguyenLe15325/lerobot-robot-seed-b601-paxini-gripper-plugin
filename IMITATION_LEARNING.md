@@ -11,6 +11,11 @@ End-to-end downstream workflow for **Seeed reBot Arm B601 RS + PaXini Tactile Gr
 7. [Evaluate & Deploy Your Policy (`lerobot-rollout`)](#7-evaluate--deploy-your-policy-lerobot-rollout)
 
 > **Prerequisites:** Complete hardware setup, PaXini EEPROM/sensor checks, and 6-DOF arm calibration (`lerobot-calibrate`) from [README.md](README.md) first. Always reuse the **same `--robot.id`** (`b601_rs_paxini`) across calibration, teleop, recording, replay, and rollout so your saved calibration is loaded automatically.
+>
+> **Downstream Dependencies (Recording & Training):** If your LeRobot environment was installed minimally (hardware-only), install the dataset, video-encoding, and training dependencies before running `lerobot-record` or `lerobot-train` (installed directly so pip does not overwrite a local editable LeRobot install):
+> ```bash
+> pip install "av>=15.0.0,<16.0.0" "datasets>=4.8.0,<6.0.0" "pandas>=2.0.0,<3.0.0" "jsonlines>=4.0.0,<5.0.0" accelerate "trackio>=0.44.0,<1.0.0"
+> ```
 
 ---
 
@@ -67,13 +72,15 @@ Note the camera indices (OpenCV) or serial numbers (RealSense). The names you pi
 
 | Flag | Default | Dataset Keys Added | Recommended For |
 | --- | --- | --- | --- |
-| `--robot.include_tactile_wrench=true` | `true` | 18 floats in `observation.state` (L/R/TCP `Fx,Fy,Fz,Tx,Ty,Tz`) | Always on (lightweight, high signal for ACT / Diffusion / VLA) |
-| `--robot.tactile_wrench_frame=pad` | `pad` | `pad` (sensor frame) or `base` (gripper base frame) | Use `base` if rotating fingers heavily during grasps |
-| `--robot.include_tactile_cop=true` | `false` | 7 floats in `observation.state` (L/R 3D CoP + `tactile_healthy`) | In-hand rolling / slip-sensitive tasks |
-| `--robot.include_tactile_images=true` | `false` | `observation.images.tactile_left_img` & `tactile_right_img` `(64, 32, 3)` `uint8` | Vision-tactile policies (ACT / Diffusion / SmolVLA with multi-image encoders) |
-| `--robot.include_arm_vel_torque=true` | `false` | 12 floats in `observation.state` (arm joint velocities & torques) | Contact-rich / force-sensitive arm tasks |
+| `--robot.include_tactile_images=true` | `false` | `observation.images.tactile_left_img` & `tactile_right_img` `(128, 64, 3)` `uint8` | **Recommended for `lerobot-record` → `lerobot-train` → `lerobot-rollout`** (all 239 3-axis taxels encoded spatially; passes through stock `lerobot-rollout` and `libsvtav1` cleanly) |
+| `--robot.include_tactile_wrench=true` | `true` | 18 floats in `observation.state` (L/R/TCP `Fx,Fy,Fz,Tx,Ty,Tz`) | Live Rerun telemetry & custom Python scripts (see compatibility note below before using with `lerobot-rollout`) |
+| `--robot.tactile_wrench_frame=pad` | `pad` | `pad` (sensor frame) or `base` (gripper base frame) | Use `base` if rotating fingers heavily while logging wrenches |
+| `--robot.include_tactile_cop=true` | `false` | 7 floats in `observation.state` (L/R 3D CoP + `tactile_healthy`) | Custom Python scripts / offline analysis |
+| `--robot.include_arm_vel_torque=true` | `false` | 12 floats in `observation.state` (arm joint velocities & torques) | Custom Python scripts (note: `.vel` passes `lerobot-rollout`, `.torque` does not) |
 
-> **Important:** A trained policy expects the **exact same** `--robot.cameras` names/resolutions and `--robot.include_tactile_*` flags at rollout time as were used during `lerobot-record`.
+> **Important (`lerobot-rollout` compatibility):** Stock LeRobot's `lerobot-rollout` (`lerobot/rollout/context.py`) currently filters real-robot `observation.state` float keys to **only `.pos` and `.vel`**, while passing **all image streams** (`observation.images.*`) through unchanged.
+> - To guarantee identical feature dimensions across `lerobot-record` → `lerobot-train` → `lerobot-rollout` on unmodified LeRobot, the record/rollout commands below use **`--robot.include_tactile_wrench=false --robot.include_tactile_images=true`** (9-D `observation.state` + `(128, 64, 3)` RGB tactile pad images).
+> - Always keep `--robot.cameras` and `--robot.include_tactile_*` **identical** between recording and rollout.
 
 > **Shell Note:** The commands below use Linux/macOS line continuations (`\`). On **Windows PowerShell**, replace `\` with backtick `` ` `` (or put the command on one line) and use `$env:HF_USER` instead of `${HF_USER}`.
 
@@ -204,7 +211,7 @@ lerobot-record \
   --robot.port=can0 \
   --robot.can_adapter=socketcan \
   --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=true \
+  --robot.include_tactile_wrench=false \
   --robot.include_tactile_images=true \
   --robot.gravity_compensation=true \
   --robot.max_relative_target=5.0 \
@@ -244,7 +251,7 @@ lerobot-record \
   --robot.port=can0 \
   --robot.can_adapter=socketcan \
   --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=true \
+  --robot.include_tactile_wrench=false \
   --robot.include_tactile_images=true \
   --robot.gravity_compensation=true \
   --robot.max_relative_target=5.0 \
@@ -279,7 +286,7 @@ https://huggingface.co/spaces/lerobot/visualize_dataset?path=/<HF_USER>/b601_pax
 
 ### Option B — Local Offline Visualizer (`lerobot-dataset-viz`)
 
-Inspect cameras, 9-DOF actions, 18-D tactile wrenches, and `(64, 32, 3)` tactile pad images locally in Rerun:
+Inspect cameras, 9-DOF actions, and `(128, 64, 3)` tactile pad images locally in Rerun:
 
 ```bash
 lerobot-dataset-viz \
@@ -385,7 +392,7 @@ lerobot-rollout \
   --robot.port=can0 \
   --robot.can_adapter=socketcan \
   --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=true \
+  --robot.include_tactile_wrench=false \
   --robot.include_tactile_images=true \
   --robot.gravity_compensation=true \
   --robot.max_relative_target=5.0 \
@@ -408,7 +415,7 @@ lerobot-rollout \
   --robot.port=can0 \
   --robot.can_adapter=socketcan \
   --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=true \
+  --robot.include_tactile_wrench=false \
   --robot.include_tactile_images=true \
   --robot.gravity_compensation=true \
   --robot.max_relative_target=5.0 \
@@ -430,13 +437,14 @@ lerobot-rollout \
   --robot.port=can0 \
   --robot.can_adapter=socketcan \
   --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=true \
+  --robot.include_tactile_wrench=false \
   --robot.include_tactile_images=true \
   --robot.gravity_compensation=true \
   --robot.max_relative_target=5.0 \
   --teleop.type=b601_paxini_meta_quest_3 \
   --teleop.id=quest3_leader \
   --teleop.enable_visualizer=false \
+  --teleop.wait_for_client=false \
   --dataset.repo_id="${HF_USER}/rollout_b601_paxini_dagger" \
   --dataset.single_task="Pick up the object and place it in the bin" \
   --duration=300

@@ -12,7 +12,7 @@ Standalone LeRobot `Robot` plugin (`seeed_b601_rs_paxini_follower`) integrating 
   - Always on: 9-DOF proprioception (`.pos`) + configured cameras
   - `include_tactile_wrench=True` *(default)*: 18 floats — per-pad 6-DOF wrenches (`tactile_{left,right}_{fx,fy,fz,tx,ty,tz}` in pad or base frame) + combined 6-DOF TCP wrench (`tactile_tcp_{fx..tz}` in `gripper_base_link`)
   - `include_tactile_cop=False`: +7 floats — per-pad 3D Center of Pressure + `tactile_healthy`
-  - `include_tactile_images=False`: 2× `(64, 32, 3)` `uint8` tactile images (`tactile_left_img`, `tactile_right_img`) rendered in `< 0.2 ms` from the 239 curved taxels (compatible with `lerobot-record`, Rerun `--display_data=true`, and vision policies)
+  - `include_tactile_images=False`: 2× `(128, 64, 3)` `uint8` tactile images (`tactile_left_img`, `tactile_right_img`) rendered in `< 0.5 ms` from the 239 curved taxels (compatible with `lerobot-record` `libsvtav1`, Rerun `--display_data=true`, and vision policies)
   - `include_arm_vel_torque=False`: optional arm `.vel` and `.torque`
   - Lossless `(239, 3)` distributed taxels always accessible via `robot.last_gripper_state`
 - **Industrial Hardware Safety**:

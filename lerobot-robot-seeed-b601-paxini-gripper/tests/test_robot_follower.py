@@ -83,9 +83,9 @@ def test_switchable_observation_features_match_get_observation() -> None:
         for k in TACTILE_COP_KEYS:
             assert k in obs
         assert obs["tactile_healthy"] == 1.0
-        assert obs["tactile_left_img"].shape == (64, 32, 3)
+        assert obs["tactile_left_img"].shape == (128, 64, 3)
         assert obs["tactile_left_img"].dtype == np.uint8
-        assert obs["tactile_right_img"].shape == (64, 32, 3)
+        assert obs["tactile_right_img"].shape == (128, 64, 3)
         assert "shoulder_pan.vel" in obs and "shoulder_pan.torque" in obs
     finally:
         robot_full.disconnect()
@@ -438,3 +438,80 @@ def test_disconnect_always_disables_torque_even_on_second_ctrl_c() -> None:
     assert gripper_snapshot._connected is False
     assert robot.bus is None
     assert robot.gripper is None
+
+
+def test_downstream_lerobot_record_replay_and_rollout_hold_compatibility() -> None:
+    """Verify public/action sign round-trip, hold idempotency, and LeRobot dataset framing."""
+    from lerobot.utils.feature_utils import build_dataset_frame, hw_to_dataset_features
+
+    try:
+        from lerobot.rollout.robot_wrapper import ThreadSafeRobot
+    except ImportError:
+        ThreadSafeRobot = None  # Optional lerobot[dataset] extra not installed in minimal env
+
+    robot = _make_mock_robot(
+        include_tactile_wrench=False,
+        include_tactile_images=True,
+    )
+    assert robot.supports_position_hold is True
+
+    # Dataset feature schema matches lerobot-record and lerobot-rollout (9-D state + 128x64 tactile video).
+    act_ft = hw_to_dataset_features(robot.action_features, "action", use_video=True)
+    obs_ft = hw_to_dataset_features(robot.observation_features, "observation", use_video=True)
+    ds_features = {**act_ft, **obs_ft}
+    assert ds_features["action"]["shape"] == (9,)
+    assert ds_features["observation.state"]["shape"] == (9,)
+    assert ds_features["observation.images.tactile_left_img"]["shape"] == (128, 64, 3)
+    assert ds_features["observation.images.tactile_right_img"]["shape"] == (128, 64, 3)
+
+    robot.connect()
+    try:
+        wrapper = ThreadSafeRobot(robot) if ThreadSafeRobot is not None else None
+        if wrapper is not None:
+            wrapper.configure_hold()
+
+        # Command joints with negative joint_directions (elbow_flex=-1, wrist_flex=-1, wrist_yaw=-1).
+        cmd = {
+            "shoulder_pan.pos": 15.0,
+            "shoulder_lift.pos": 40.0,
+            "elbow_flex.pos": -50.0,   # motor raw = +50.0 deg
+            "wrist_flex.pos": -20.0,   # motor raw = +20.0 deg
+            "wrist_yaw.pos": -10.0,    # motor raw = +10.0 deg
+            "wrist_roll.pos": 25.0,
+            "gripper.pos": 90.0,
+            "left_finger.pos": 15.0,
+            "right_finger.pos": 15.0,
+        }
+        for _ in range(15):
+            applied = wrapper.send_action(cmd) if wrapper is not None else robot.send_action(cmd)
+
+        # send_action() must return public action frame (NOT inverted motor frame!).
+        assert abs(applied["elbow_flex.pos"] - (-50.0)) < 1e-3
+        assert abs(applied["wrist_flex.pos"] - (-20.0)) < 1e-3
+        assert abs(applied["wrist_yaw.pos"] - (-10.0)) < 1e-3
+
+        # get_observation() must match the exact same public action sign convention!
+        obs = wrapper.get_observation() if wrapper is not None else robot.get_observation()
+        assert abs(obs["elbow_flex.pos"] - (-50.0)) < 1.0
+        assert abs(obs["wrist_flex.pos"] - (-20.0)) < 1.0
+        assert abs(obs["wrist_yaw.pos"] - (-10.0)) < 1.0
+
+        # Hold (re-sending applied action or measured observation) must NOT flip elbow/wrist sign!
+        if wrapper is not None:
+            wrapper.hold()
+        else:
+            robot.send_action(applied)
+            robot.send_action({k: obs[k] for k in robot.action_features})
+        obs_after_hold = robot.get_observation()
+        assert abs(obs_after_hold["elbow_flex.pos"] - (-50.0)) < 1.0
+        assert abs(obs_after_hold["wrist_flex.pos"] - (-20.0)) < 1.0
+        assert abs(obs_after_hold["wrist_yaw.pos"] - (-10.0)) < 1.0
+
+        # build_dataset_frame() succeeds cleanly for both obs and action.
+        obs_frame = build_dataset_frame(ds_features, obs, prefix="observation")
+        act_frame = build_dataset_frame(ds_features, applied, prefix="action")
+        assert obs_frame["observation.state"].shape == (9,)
+        assert act_frame["action"].shape == (9,)
+        assert obs_frame["observation.images.tactile_left_img"].shape == (128, 64, 3)
+    finally:
+        robot.disconnect()

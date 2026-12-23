@@ -191,8 +191,8 @@ class SeeedB601PaxiniFollowerConfigBase:
     tactile_wrench_frame: TactileWrenchFrame = "pad"
     include_tactile_cop: bool = False
     include_tactile_images: bool = False
-    tactile_image_height: int = 64
-    tactile_image_width: int = 32
+    tactile_image_height: int = 128
+    tactile_image_width: int = 64
     tactile_image_encoding: TactileImageEncoding = "rgb_force"
     tactile_image_max_force_n: float = 0.5
     include_arm_vel_torque: bool = False
@@ -202,6 +202,7 @@ class SeeedB601PaxiniFollowerBase(Robot):
     """Base Robot class composing the 6-DOF Seeed B601 arm and 3-DOF PaXini Tactile Gripper v2.0.0."""
 
     motor_type: str = ""
+    supports_position_hold: bool = True
 
     def __init__(self, config: SeeedB601PaxiniFollowerConfigBase) -> None:
         super().__init__(config)
@@ -1016,12 +1017,13 @@ class SeeedB601PaxiniFollowerBase(Robot):
             logger.warning("CAN bus poll feedback failed.")
 
         for motor_name, motor in self.motors.items():
+            direction = self.config.joint_directions.get(motor_name, 1.0) or 1.0
             state = motor.get_state()
             if state is not None:
-                obs_dict[f"{motor_name}.pos"] = math.degrees(state.pos)
+                obs_dict[f"{motor_name}.pos"] = math.degrees(state.pos) / direction
                 if self.config.include_arm_vel_torque:
-                    obs_dict[f"{motor_name}.vel"] = math.degrees(state.vel)
-                    obs_dict[f"{motor_name}.torque"] = float(state.torq)
+                    obs_dict[f"{motor_name}.vel"] = math.degrees(state.vel) / direction
+                    obs_dict[f"{motor_name}.torque"] = float(state.torq) / direction
             else:
                 obs_dict[f"{motor_name}.pos"] = 0.0
                 if self.config.include_arm_vel_torque:
@@ -1428,8 +1430,11 @@ class SeeedB601PaxiniFollowerBase(Robot):
         else:
             self._consecutive_arm_send_errors = 0
 
+        # Return applied arm positions in public/action sign frame so send_action() is idempotent
+        # and matches get_observation() for lerobot-record, lerobot-replay, and ThreadSafeRobot.hold().
         applied_action: dict[str, float] = {
-            f"{motor}.pos": val for motor, val in arm_goal_pos.items()
+            f"{motor}.pos": val / (self.config.joint_directions.get(motor, 1.0) or 1.0)
+            for motor, val in arm_goal_pos.items()
         }
 
         # Dispatch 3-DOF PaXini Tactile Gripper commands (skipped during arm-only safe_zero).

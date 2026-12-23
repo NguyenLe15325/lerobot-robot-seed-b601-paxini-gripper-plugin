@@ -297,6 +297,9 @@ def test_webxr_https_and_wss_loopback(tmp_path) -> None:
         assert np.isclose(state.trigger, 0.5)
         assert np.allclose(state.thumbstick, [0.4, -0.2])
         assert state.button_b is True
+        deadline = time.monotonic() + 0.5
+        while server.has_ws_client and time.monotonic() < deadline:
+            time.sleep(0.01)
         assert server.has_ws_client is False
         urls = server.connection_urls()
         assert urls[-1].startswith("https://localhost:")

@@ -32,8 +32,8 @@ class TactileImageRenderer:
 
     def __init__(
         self,
-        height: int = 64,
-        width: int = 32,
+        height: int = 128,
+        width: int = 64,
         *,
         encoding: TactileImageEncoding = "rgb_force",
         max_force_n: float = 0.5,
