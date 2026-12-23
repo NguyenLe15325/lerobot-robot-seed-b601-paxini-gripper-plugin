@@ -79,8 +79,8 @@ class B601PaxiniMetaQuest3TeleopConfig(TeleoperatorConfig):
     trigger_deadzone: float = 0.02
 
     # PaXini rotating fingers bounds & continuous speed (deg).
-    finger_min_deg: float = -88.0
-    finger_max_deg: float = 88.0
+    finger_min_deg: float = -158.0
+    finger_max_deg: float = 158.0
     initial_left_finger_deg: float = 0.0
     initial_right_finger_deg: float = 0.0
     finger_speed_deg_s: float = 90.0

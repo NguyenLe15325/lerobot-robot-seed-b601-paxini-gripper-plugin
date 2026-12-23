@@ -7,11 +7,11 @@ Standalone LeRobot `Teleoperator` plugin (`b601_paxini_meta_quest_3`) for **9-DO
 - **Drop-in LeRobot plugin (`b601_paxini_meta_quest_3`)**: Subclasses `lerobot.teleoperators.Teleoperator` and registers via `@TeleoperatorConfig.register_subclass("b601_paxini_meta_quest_3")`, coexisting cleanly alongside stock `meta_quest_3`.
 - **9-DOF Action Space matching `seeed_b601_rs_paxini_follower`**:
   - 6 arm joints (follower degrees): `shoulder_pan.pos` .. `wrist_roll.pos`
-  - 3 PaXini gripper joints: `gripper.pos` (`0.0–102.0 mm`), `left_finger.pos` (`-88.0..+88.0 deg`), `right_finger.pos` (`-88.0..+88.0 deg`)
+  - 3 PaXini gripper joints: `gripper.pos` (`0.0–102.0 mm`), `left_finger.pos` (`-158.0..+158.0 deg`), `right_finger.pos` (`-158.0..+158.0 deg`)
 - **Combined B601-RS + PaXini v2.0.0 URDF & MeshCat 3D Preview**: Pivots 6-DOF rotations accurately around `gripper_tcp_link` (`152.95 mm` from the `2-M7-STATOR` flange) and animates arm + opposing jaw sliders + `±90°` rotating tactile fingers in real time.
 - **Zero-Jump Startup Sync**: Starts at exact hardware neutral (`arm = [0..0]°`, `gripper = 102.0 mm` open, `fingers = 0.0°`) matching `SeeedB601RSPaxiniFollower.connect()`.
 - **Industrial Teleop Ergonomics**:
-  - Default `joystick_precision` profile: Thumbstick Y = finger pitch (Up/Forward = pitch down, Down/Back = pitch up, `±88°`), Thumbstick X = handed jaw width (Right hand: Right = open / Left = grip; Left hand: Left = open / Right = grip) with dominant-axis anti-crosstalk, Index Trigger hold = `0.35×` precision snail mode (with discontinuity-free re-anchoring), double-tap B/Y = smooth finger recenter.
+  - Default `joystick_precision` profile: Thumbstick Y = finger pitch (Up/Forward = pitch down, Down/Back = pitch up, `±158°`), Thumbstick X = handed jaw width (Right hand: Right = open / Left = grip; Left hand: Left = open / Right = grip) with dominant-axis anti-crosstalk, Index Trigger hold = `0.35×` precision snail mode (with discontinuity-free re-anchoring), double-tap B/Y = smooth finger recenter.
   - Optional `trigger_jaws` profile: Index Trigger = analog jaw width, Thumbstick Y = sync finger pitch, Thumbstick X = differential finger roll.
   - `send_feedback()` anti-windup clamp + live WebXR tactile force HUD + controller haptic pulse on tactile contact / force guard.
 
@@ -20,7 +20,7 @@ Standalone LeRobot `Teleoperator` plugin (`b601_paxini_meta_quest_3`) for **9-DO
 | Control | Function |
 | --- | --- |
 | **Grip (Squeeze)** | **Deadman clutch** — hold to track 6-DOF arm motion; release to freeze & reposition hand |
-| **Thumbstick Up / Down (Y)** | **Continuous finger pitch** (`±88°`, synchronized `L == R`) — Up/Forward pitches fingertips DOWN (`+deg`), Down/Back pitches fingertips UP (`-deg`); release holds |
+| **Thumbstick Up / Down (Y)** | **Continuous finger pitch** (`±158°`, synchronized `L == R`) — Up/Forward pitches fingertips DOWN (`+deg`), Down/Back pitches fingertips UP (`-deg`); release holds |
 | **Thumbstick Left / Right (X)** | **Continuous jaw open / grip** (`0–102 mm`, handedness-aware) — **Right hand**: Right = Open, Left = Grip; **Left hand**: Left = Open, Right = Grip; release holds |
 | **Index Trigger (Hold)** | **Precision ("Snail") Mode** — smoothly scales arm, jaw, and finger speed to `0.35×` for delicate tactile work |
 | **Click Thumbstick** | **Align / Lock Forward (`+X`)** to controller pointer (headset-independent) |

@@ -7,9 +7,9 @@ into target SE(3) TCP poses in the B601-RS base frame (right-handed Z-up: +X for
 Supported single-controller profiles:
   - "joystick_precision" (default):
       * Grip (squeeze)     : deadman clutch for 6-DOF arm tracking
-      * Thumbstick Y       : continuous synchronized finger pitch (-88..+88 deg, release holds;
-                             Up/Forward pitches fingertips DOWN toward +88 deg,
-                             Down/Back pitches fingertips UP toward -88 deg)
+      * Thumbstick Y       : continuous synchronized finger pitch (-158..+158 deg, release holds;
+                             Up/Forward pitches fingertips DOWN toward +158 deg,
+                             Down/Back pitches fingertips UP toward -158 deg)
       * Thumbstick X       : continuous jaw width (0..102 mm, release holds; handedness-aware:
                              Right hand: Right = Open, Left = Grip; Left hand: Left = Open, Right = Grip)
                              with dominant-axis anti-crosstalk shaping
@@ -94,8 +94,8 @@ class MapperConfig:
     trigger_smoothing_alpha: float = 0.45
     trigger_deadzone: float = 0.02
 
-    finger_min_deg: float = -88.0
-    finger_max_deg: float = 88.0
+    finger_min_deg: float = -158.0
+    finger_max_deg: float = 158.0
     finger_speed_deg_s: float = 90.0
     finger_max_step_deg: float = 10.0
     finger_invert: bool = False
@@ -110,8 +110,8 @@ class MapperOutput:
     target_pos: np.ndarray        # (3,) target TCP position in robot base frame (m)
     target_rot: np.ndarray        # (3, 3) target TCP rotation in robot base frame
     gripper_width_mm: float       # Continuous [0.0..102.0] mm
-    left_finger_deg: float        # Continuous [-88.0..+88.0] deg
-    right_finger_deg: float       # Continuous [-88.0..+88.0] deg
+    left_finger_deg: float        # Continuous [-158.0..+158.0] deg
+    right_finger_deg: float       # Continuous [-158.0..+158.0] deg
     clutch_engaged: bool
     precision_mode: bool
     position_only: bool

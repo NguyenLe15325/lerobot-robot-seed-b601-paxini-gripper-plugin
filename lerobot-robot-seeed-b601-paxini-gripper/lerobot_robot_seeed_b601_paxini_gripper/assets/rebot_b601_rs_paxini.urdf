@@ -145,7 +145,7 @@
     <parent link="left_slider_link" />
     <child link="left_finger_link" />
     <axis xyz="1 0 0" />
-    <limit lower="-1.57079632679" upper="1.57079632679" effort="3.0" velocity="4.0" />
+    <limit lower="-2.79252680319" upper="2.79252680319" effort="3.0" velocity="4.0" />
   </joint>
 
   <link name="left_finger_link">
@@ -177,7 +177,7 @@
     <parent link="right_slider_link" />
     <child link="right_finger_link" />
     <axis xyz="1 0 0" />
-    <limit lower="-1.57079632679" upper="1.57079632679" effort="3.0" velocity="4.0" />
+    <limit lower="-2.79252680319" upper="2.79252680319" effort="3.0" velocity="4.0" />
   </joint>
 
   <link name="right_finger_link">

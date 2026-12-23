@@ -7,7 +7,7 @@ Standalone LeRobot `Robot` plugin (`seeed_b601_rs_paxini_follower`) integrating 
 - **Automatic LeRobot Discovery**: Package name `lerobot_robot_seeed_b601_paxini_gripper` registers `@RobotConfig.register_subclass("seeed_b601_rs_paxini_follower")` for `lerobot-teleoperate`, `lerobot-record`, and `lerobot-calibrate`.
 - **9-DOF Unified Action Space**:
   - 6 arm joints (deg): `shoulder_pan.pos`, `shoulder_lift.pos`, `elbow_flex.pos`, `wrist_flex.pos`, `wrist_yaw.pos`, `wrist_roll.pos`
-  - 3 tactile gripper joints: `gripper.pos` (jaw opening `0.0–102.0 mm`), `left_finger.pos` (`-88.0..+88.0 deg`), `right_finger.pos` (`-88.0..+88.0 deg`)
+  - 3 tactile gripper joints: `gripper.pos` (jaw opening `0.0–102.0 mm`), `left_finger.pos` (`-158.0..+158.0 deg`), `right_finger.pos` (`-158.0..+158.0 deg`)
 - **Switchable LeRobot-Native Observation Space**:
   - Always on: 9-DOF proprioception (`.pos`) + configured cameras
   - `include_tactile_wrench=True` *(default)*: 18 floats — per-pad 6-DOF wrenches (`tactile_{left,right}_{fx,fy,fz,tx,ty,tz}` in pad or base frame) + combined 6-DOF TCP wrench (`tactile_tcp_{fx..tz}` in `gripper_base_link`)
