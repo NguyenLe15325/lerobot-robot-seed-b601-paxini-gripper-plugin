@@ -418,3 +418,23 @@ def test_safe_zero_bypasses_max_relative_target() -> None:
     finally:
         robot._skip_safe_zero_on_disconnect = True
         robot.disconnect()
+
+
+def test_disconnect_always_disables_torque_even_on_second_ctrl_c() -> None:
+    """If a second Ctrl+C interrupts safe_zero during disconnect, arm & gripper torque must still disable."""
+    robot = _make_mock_robot()
+    robot.connect()
+    motors_snapshot = list(robot.motors.values())
+    gripper_snapshot = robot.gripper
+    assert gripper_snapshot is not None
+
+    def interrupted_safe_zero(*args, **kwargs):
+        raise KeyboardInterrupt("second Ctrl+C")
+
+    robot.safe_zero = interrupted_safe_zero  # type: ignore[method-assign]
+    robot.disconnect()
+
+    assert all(not m.enabled for m in motors_snapshot)
+    assert gripper_snapshot._connected is False
+    assert robot.bus is None
+    assert robot.gripper is None

@@ -289,10 +289,14 @@ class SeeedB601PaxiniFollowerBase(Robot):
 
     @property
     def _cameras_ft(self) -> dict[str, tuple[int, int, int]]:
-        return {
-            cam: (self.config.cameras[cam].height, self.config.cameras[cam].width, 3)
-            for cam in self.cameras
-        }
+        features: dict[str, tuple[int, int, int]] = {}
+        for cam in self.cameras:
+            cfg = self.config.cameras[cam]
+            if getattr(cfg, "use_rgb", True):
+                features[cam] = (cfg.height, cfg.width, 3)
+            if getattr(cfg, "use_depth", False):
+                features[f"{cam}_depth"] = (cfg.height, cfg.width, 1)
+        return features
 
     @cached_property
     def observation_features(self) -> dict[str, type | tuple]:
@@ -1087,9 +1091,18 @@ class SeeedB601PaxiniFollowerBase(Robot):
             obs_dict["tactile_left_img"] = self._tactile_renderer.render(st.tactile.left.taxels_n)
             obs_dict["tactile_right_img"] = self._tactile_renderer.render(st.tactile.right.taxels_n)
 
-        # 3. Cameras
+        # 3. Cameras (non-blocking read_latest when available; supports RealSense RGB & depth)
         for cam_key, cam in self.cameras.items():
-            obs_dict[cam_key] = cam.async_read()
+            if getattr(cam, "use_rgb", True):
+                obs_dict[cam_key] = (
+                    cam.read_latest() if hasattr(cam, "read_latest") else cam.async_read()
+                )
+            if getattr(cam, "use_depth", False):
+                obs_dict[f"{cam_key}_depth"] = (
+                    cam.read_latest_depth()
+                    if hasattr(cam, "read_latest_depth")
+                    else cam.async_read_depth()
+                )
 
         return obs_dict
 
@@ -1502,88 +1515,120 @@ class SeeedB601PaxiniFollowerBase(Robot):
     # Safe Disconnect
     # ------------------------------------------------------------------
     def disconnect(self) -> None:
-        if not self.is_connected:
+        any_open = (
+            self.bus is not None
+            or self.gripper is not None
+            or any(cam.is_connected for cam in self.cameras.values())
+        )
+        if not any_open:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
-        if (
-            not self._in_safe_zero
-            and not self._emergency_disable_requested
-            and not self._skip_safe_zero_on_disconnect
-        ):
-            try:
-                self.safe_zero(exit_on_complete=False)
-            except Exception:
-                logger.exception("safe_zero during disconnect failed.")
-        elif self._skip_safe_zero_on_disconnect:
-            logger.info("safe_zero skipped on disconnect (calibration context).")
+        try:
+            if (
+                self.bus is not None
+                and not self._in_safe_zero
+                and not self._emergency_disable_requested
+                and not self._skip_safe_zero_on_disconnect
+            ):
+                try:
+                    self.safe_zero(exit_on_complete=False)
+                except KeyboardInterrupt:
+                    logger.warning("safe_zero interrupted by Ctrl+C — proceeding directly to torque disable.")
+                except Exception:
+                    logger.exception("safe_zero during disconnect failed.")
+            elif self._skip_safe_zero_on_disconnect:
+                logger.info("safe_zero skipped on disconnect (calibration context).")
 
-        # Safe PaXini gripper shutdown (avoid dropping grasped objects unexpectedly).
-        if self.gripper is not None:
-            try:
-                if (
-                    not self._gripper_bus_lost
-                    and not self._skip_safe_zero_on_disconnect
-                    and self.gripper.torque_enabled
-                ):
-                    st = self.gripper.get_state()
-                    holding_object = (
-                        st.tactile_healthy
-                        and st.tactile.max_normal_force_n >= self.config.disconnect_contact_threshold_n
-                    )
-                    spd = int(self.config.startup_gripper_speed_ticks_s)
-                    if self.config.open_gripper_on_disconnect:
-                        self.gripper.set_width(
-                            self.config.startup_gripper_width_mm,
-                            speed=spd,
-                            wait=True,
-                            timeout_s=3.0,
-                            force_guard=False,
+            # Safe PaXini gripper shutdown motion (skipped on second Ctrl+C or lost USB).
+            if self.gripper is not None:
+                try:
+                    if (
+                        not self._gripper_bus_lost
+                        and not self._skip_safe_zero_on_disconnect
+                        and self.gripper.torque_enabled
+                    ):
+                        st = self.gripper.get_state()
+                        holding_object = (
+                            st.tactile_healthy
+                            and st.tactile.max_normal_force_n
+                            >= self.config.disconnect_contact_threshold_n
                         )
-                        holding_object = False
-                    if self.config.reset_fingers_on_disconnect and not holding_object:
-                        self.gripper.set_finger_angles(0.0, 0.0, speed=spd, wait=True, timeout_s=3.0)
-                    elif self.config.reset_fingers_on_disconnect and holding_object:
-                        logger.info(
-                            "Skipping disconnect finger recenter: tactile contact detected (%.2f N).",
-                            st.tactile.max_normal_force_n,
-                        )
-            except Exception:
-                logger.exception("Gripper safe shutdown motion failed.")
-            finally:
+                        spd = int(self.config.startup_gripper_speed_ticks_s)
+                        if self.config.open_gripper_on_disconnect:
+                            self.gripper.set_width(
+                                self.config.startup_gripper_width_mm,
+                                speed=spd,
+                                wait=True,
+                                timeout_s=3.0,
+                                force_guard=False,
+                            )
+                            holding_object = False
+                        if self.config.reset_fingers_on_disconnect and not holding_object:
+                            self.gripper.set_finger_angles(0.0, 0.0, speed=spd, wait=True, timeout_s=3.0)
+                        elif self.config.reset_fingers_on_disconnect and holding_object:
+                            logger.info(
+                                "Skipping disconnect finger recenter: tactile contact detected (%.2f N).",
+                                st.tactile.max_normal_force_n,
+                            )
+                except KeyboardInterrupt:
+                    logger.warning("Gripper shutdown motion interrupted by Ctrl+C — disabling torque.")
+                except Exception:
+                    logger.exception("Gripper safe shutdown motion failed.")
+        finally:
+            # ALWAYS disable gripper & arm torque and release hardware even if interrupted!
+            if self.gripper is not None:
                 try:
                     self.gripper.close(disable_torque=self.config.disable_torque_on_disconnect)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Error closing PaXini gripper during disconnect: %s", exc)
                 self.gripper = None
 
-        for motor_name, motor in self.motors.items():
-            try:
+            if self.bus is not None:
                 if self.config.disable_torque_on_disconnect:
-                    motor.disable()
-                motor.clear_error()
-            except Exception as exc:
-                logger.warning("Error disabling motor %s during disconnect: %s", motor_name, exc)
-            finally:
+                    try:
+                        self.bus.disable_all()
+                    except Exception as exc:
+                        logger.warning("bus.disable_all() failed during disconnect: %s", exc)
+                    if not self.config.mock_arm:
+                        time.sleep(0.05)
+
+                for motor_name, motor in list(self.motors.items()):
+                    try:
+                        if self.config.disable_torque_on_disconnect:
+                            motor.disable()
+                        motor.clear_error()
+                    except Exception as exc:
+                        logger.warning("Error disabling motor %s during disconnect: %s", motor_name, exc)
+                    finally:
+                        try:
+                            motor.close()
+                        except Exception:
+                            pass
+
+                if self.config.disable_torque_on_disconnect and not self.config.mock_arm:
+                    time.sleep(0.05)
+                    if hasattr(self.bus, "shutdown"):
+                        try:
+                            self.bus.shutdown()
+                        except Exception as exc:
+                            logger.warning("bus.shutdown() failed during disconnect: %s", exc)
+
                 try:
-                    motor.close()
-                except Exception:
-                    pass
+                    self.bus.close()
+                except Exception as exc:
+                    logger.warning("Error closing arm CAN bus during disconnect: %s", exc)
+                self.bus = None
+                self.motors.clear()
 
-        try:
-            self.bus.close()
-        except Exception as exc:
-            logger.warning("Error closing arm CAN bus during disconnect: %s", exc)
-        self.bus = None
-        self.motors.clear()
+            for cam_name, cam in self.cameras.items():
+                try:
+                    if cam.is_connected:
+                        cam.disconnect()
+                except Exception as exc:
+                    logger.warning("Error disconnecting camera %s: %s", cam_name, exc)
 
-        for cam_name, cam in self.cameras.items():
-            try:
-                cam.disconnect()
-            except Exception as exc:
-                logger.warning("Error disconnecting camera %s: %s", cam_name, exc)
-
-        self._emergency_disable_requested = False
-        self._gripper_bus_lost = False
-        self._consecutive_gripper_errors = 0
-        self._consecutive_arm_send_errors = 0
-        logger.info("%s disconnected.", self)
+            self._emergency_disable_requested = False
+            self._gripper_bus_lost = False
+            self._consecutive_gripper_errors = 0
+            self._consecutive_arm_send_errors = 0
+            logger.info("%s disconnected.", self)

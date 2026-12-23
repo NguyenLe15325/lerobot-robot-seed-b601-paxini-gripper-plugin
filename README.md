@@ -58,21 +58,33 @@ lerobot-calibrate \
 
 ### 3. Physical Robot Teleoperation (`lerobot-teleoperate`)
 
+Default setup with **Intel RealSense D405** as wrist camera (`pip install pyrealsense2`; replace `'RealSense D405'` with your serial from `lerobot-find-cameras realsense` if multiple RealSense cameras are connected):
+
 ```bash
 lerobot-teleoperate \
   --robot.type=seeed_b601_rs_paxini_follower \
   --robot.id=b601_rs_paxini \
   --robot.port=can0 \
   --robot.can_adapter=socketcan \
-  --robot.max_relative_target=5.0 \
+  --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
+  --robot.include_tactile_wrench=true \
+  --robot.include_tactile_images=true \
   --robot.gravity_compensation=true \
+  --robot.max_relative_target=5.0 \
   --teleop.type=b601_paxini_meta_quest_3 \
-  --teleop.id=quest3_leader
+  --teleop.id=quest3_leader \
+  --teleop.enable_visualizer=false \
+  --fps=30 \
+  --display_data=true
 ```
 
-Add `--robot.include_tactile_images=true` and `--display_data=true` to stream live `(64, 32, 3)` tactile pad images alongside cameras in Rerun / `lerobot-record`.
+*(On Windows PowerShell, replace `\` with backtick `` ` ``. Omit `--robot.cameras=...` and `--display_data=true` to run without a camera.)*
 
-### 4. Run Full Test Suites
+### 4. Downstream Imitation Learning (Record, Visualize, Replay, Train, Rollout)
+
+See **[IMITATION_LEARNING.md](IMITATION_LEARNING.md)** for the full end-to-end guide covering camera setup, tactile observation options, `lerobot-record`, `lerobot-dataset-viz`, `lerobot-replay`, `lerobot-train` (local & HF Jobs), and `lerobot-rollout` (`base`, `episodic`, `sentry`, `dagger`).
+
+### 5. Run Full Test Suites
 
 ```bash
 pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-paxini-meta-quest-3/tests -v
