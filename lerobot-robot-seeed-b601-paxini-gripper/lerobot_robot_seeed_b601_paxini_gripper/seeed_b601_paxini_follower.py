@@ -1396,8 +1396,8 @@ class SeeedB601PaxiniFollowerBase(Robot):
                     pos_deg = max(lo, min(hi, pos_deg))
                 arm_goal_pos[motor_name] = pos_deg
 
-        # Tolerate 5-DOF leaders missing wrist_yaw when not in safe_zero.
-        if "wrist_yaw" in self.motors and "wrist_yaw" not in arm_goal_pos and not self._in_safe_zero:
+        # Tolerate 5-DOF leaders missing wrist_yaw when arm keys are present and not in safe_zero.
+        if arm_goal_pos and "wrist_yaw" in self.motors and "wrist_yaw" not in arm_goal_pos and not self._in_safe_zero:
             arm_goal_pos["wrist_yaw"] = 0.0
 
         # Arm per-step relative target safety cap (bypassed inside safe_zero's own 0.5 deg/tick ramp
@@ -1554,6 +1554,7 @@ class SeeedB601PaxiniFollowerBase(Robot):
         if not any_open:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
+        safe_zero_interrupted = False
         try:
             if (
                 self.bus is not None
@@ -1564,14 +1565,19 @@ class SeeedB601PaxiniFollowerBase(Robot):
                 try:
                     self.safe_zero(exit_on_complete=False)
                 except KeyboardInterrupt:
+                    safe_zero_interrupted = True
                     logger.warning("safe_zero interrupted by Ctrl+C — proceeding directly to torque disable.")
                 except Exception:
                     logger.exception("safe_zero during disconnect failed.")
             elif self._skip_safe_zero_on_disconnect:
                 logger.info("safe_zero skipped on disconnect (calibration context).")
 
-            # Safe PaXini gripper shutdown motion (skipped on second Ctrl+C or lost USB).
-            if self.gripper is not None:
+            # Safe PaXini gripper shutdown motion (skipped on second Ctrl+C, emergency disable, or lost USB).
+            if (
+                self.gripper is not None
+                and not safe_zero_interrupted
+                and not self._emergency_disable_requested
+            ):
                 try:
                     if (
                         not self._gripper_bus_lost

@@ -389,12 +389,17 @@ def test_idle_gripper_writes_skipped_and_nan_actions_rejected() -> None:
         robot.gripper.set_width = count_w  # type: ignore[method-assign]
         robot.gripper.set_finger_angles = count_f  # type: ignore[method-assign]
 
-        # Holding exact startup neutral (102 mm, 0 deg, 0 deg) should emit ZERO redundant writes.
+        # Holding exact startup neutral (102 mm, 0 deg, 0 deg) should emit ZERO redundant writes,
+        # and gripper-only actions must NOT inject or reset wrist_yaw to 0 deg.
+        robot.motors["wrist_yaw"].state.pos = math.radians(-25.0)
+        robot.motors["wrist_yaw"].last_cmd["pos"] = math.radians(-25.0)
         for _ in range(5):
             robot.get_observation()
-            robot.send_action({"gripper.pos": 102.0, "left_finger.pos": 0.0, "right_finger.pos": 0.0})
+            applied = robot.send_action({"gripper.pos": 102.0, "left_finger.pos": 0.0, "right_finger.pos": 0.0})
+            assert "wrist_yaw.pos" not in applied
         assert counts["width"] == 0
         assert counts["fingers"] == 0
+        assert abs(math.degrees(robot.motors["wrist_yaw"].last_cmd["pos"]) - (-25.0)) < 1e-6
 
         # NaN commands must be ignored cleanly without touching motors.
         prev_pan_cmd = robot.motors["shoulder_pan"].last_cmd["pos"]
@@ -421,12 +426,27 @@ def test_safe_zero_bypasses_max_relative_target() -> None:
 
 
 def test_disconnect_always_disables_torque_even_on_second_ctrl_c() -> None:
-    """If a second Ctrl+C interrupts safe_zero during disconnect, arm & gripper torque must still disable."""
+    """If a second Ctrl+C interrupts safe_zero during disconnect, skip gripper motion & disable torque immediately."""
     robot = _make_mock_robot()
     robot.connect()
     motors_snapshot = list(robot.motors.values())
     gripper_snapshot = robot.gripper
     assert gripper_snapshot is not None
+
+    gripper_motion_called = {"fingers": 0, "width": 0}
+    orig_f = gripper_snapshot.set_finger_angles
+    orig_w = gripper_snapshot.set_width
+
+    def track_f(*args, **kwargs):
+        gripper_motion_called["fingers"] += 1
+        return orig_f(*args, **kwargs)
+
+    def track_w(*args, **kwargs):
+        gripper_motion_called["width"] += 1
+        return orig_w(*args, **kwargs)
+
+    gripper_snapshot.set_finger_angles = track_f  # type: ignore[method-assign]
+    gripper_snapshot.set_width = track_w  # type: ignore[method-assign]
 
     def interrupted_safe_zero(*args, **kwargs):
         raise KeyboardInterrupt("second Ctrl+C")
@@ -434,6 +454,8 @@ def test_disconnect_always_disables_torque_even_on_second_ctrl_c() -> None:
     robot.safe_zero = interrupted_safe_zero  # type: ignore[method-assign]
     robot.disconnect()
 
+    assert gripper_motion_called["fingers"] == 0
+    assert gripper_motion_called["width"] == 0
     assert all(not m.enabled for m in motors_snapshot)
     assert gripper_snapshot._connected is False
     assert robot.bus is None
