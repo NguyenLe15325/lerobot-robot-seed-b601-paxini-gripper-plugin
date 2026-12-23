@@ -1,0 +1,60 @@
+---
+name: b601-paxini-dev-ops
+description: >-
+  Run unit/integration tests, diagnose RobStride CAN / PaXini gripper / RealSense D405
+  hardware issues, and verify LeRobot teleop or imitation-learning workflows in this repository.
+  Use when running pytest, troubleshooting hardware bring-up or teleop disconnects, or
+  preparing lerobot-calibrate, lerobot-teleoperate, lerobot-record, lerobot-train, or lerobot-rollout runs.
+---
+
+# B601 RS + PaXini Gripper Dev & Ops Runbook
+
+## 1. Running the Test Suite
+
+Run both plugin test suites from the repository root:
+
+```powershell
+pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-paxini-meta-quest-3/tests -v
+```
+
+- Both plugins are editable-installed in the active LeRobot conda env (`rebot`), so code edits take effect immediately.
+- **Windows PowerShell 5.1 note**: Avoid inline `python -c "..."` with nested double quotes (PowerShell strips inner quotes and can cause `SyntaxError: leading zeros in decimal integer literals`). Pipe a here-string instead:
+  ```powershell
+  @'
+  import lerobot_robot_seeed_b601_paxini_gripper
+  print("OK")
+  '@ | python -
+  ```
+- **Known harmless warning**: `ERROR:root:Could not import third-party plugin: lerobot_teleoperator_meta_quest` comes from stale package metadata in the local env and does not affect `b601_paxini_meta_quest_3`.
+
+## 2. Hardware Diagnostics (Read-Only Checks First)
+
+> Never command physical robot/gripper motion without explicit user confirmation.
+
+### RobStride Arm (Motors 1–3 `rs-06`, Motors 4–6 `rs-00`)
+- **Symptom**: Motors 1–3 have zero torque while Motors 4–6 hold.
+  - **Root cause**: RS-06 `can_timeout` (`0x7028`) defaults to `4000` (~200 ms). Any pause >200 ms between CAN frames (e.g., during startup or multi-episode `lerobot-record` `save_episode()` pauses) trips the watchdog.
+  - **Check**: Inspect per-motor `run_mode` (`0x7005`), `can_timeout` (`0x7028`), `lim_tq` (`0x700B`), `vbus`, and `fault` via `motorbridge` / `motorbridge-gateway`. For multi-episode recording, recommend raising `0x7028` via `motorbridge-gateway`.
+
+### PaXini Tactile Gripper (FE-URT-1 + CP-L5325-Omega)
+- **Verify servo single-turn EEPROM limits** (read-only):
+  ```powershell
+  paxini-gripper inspect-eeprom
+  ```
+  Expected IDs: ID 1 (`gripper`, STS3250), ID 2 (`left_finger`, STS3215), ID 3 (`right_finger`, STS3215).
+- **`SensorPortMismatchError` (only 1 channel detected)** or **`FileNotFoundError` opening tactile COM port**: Check/reseat the PaXini high-speed board USB cable and individual pad flex cables.
+- **Transient `FeetechBusError` vs USB disconnect (`SerialException` / `PermissionError`)**: Transient read misses are retried once; hard USB drops latch `_gripper_bus_lost = True` and safely isolate gripper I/O while keeping the 6-DOF arm active.
+
+### Intel RealSense D405 Wrist Camera
+- Discover connected cameras:
+  ```powershell
+  lerobot-find-cameras realsense
+  ```
+- Use exact device name `'RealSense D405'` (or its serial number if multiple RealSense units are attached), `640×480 @ 30 FPS`.
+
+## 3. Downstream LeRobot Workflow Verification
+
+Refer to [IMITATION_LEARNING.md](../../../IMITATION_LEARNING.md) for full commands. Before running recording/training/visualization:
+- Visualization (`--display_data=true`): requires `rerun-sdk>=0.24.0,<0.34.0` and `pyrealsense2`.
+- Dataset recording & training (`lerobot-record`, `lerobot-train`): requires `lerobot[dataset,training]` packages (`av`, `datasets`, `pandas`, `jsonlines`, `accelerate`, `trackio`).
+- Confirm `--robot.include_tactile_wrench=false --robot.include_tactile_images=true` for real-robot recording and `lerobot-rollout`.
