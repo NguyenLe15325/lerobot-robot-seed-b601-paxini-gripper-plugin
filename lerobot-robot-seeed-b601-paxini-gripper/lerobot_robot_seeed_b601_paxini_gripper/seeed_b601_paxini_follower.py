@@ -154,17 +154,17 @@ class SeeedB601PaxiniFollowerConfigBase:
     gripper_speed_ticks_s: int | None = None
     gripper_acc: int | None = None
 
-    # Tactile fail-safe force guard on closing moves (hard-clamped <= hardware 8.0 N ceiling).
+    # Tactile fail-safe force guard on closing moves (hard-clamped <= YAML max_safe_force_n ceiling).
     force_guard: bool = True
-    max_grasp_force_n: float = 5.0
+    max_grasp_force_n: float = 14.0
     on_tactile_fault: TactileFaultAction | None = None  # None -> use YAML ("hold" or "disable")
 
     # Contact-aware closing feathering & anti-pumping latch (prevents limit-cycle oscillation
     # on elastic/compliant objects like water bottles or hot-glue sticks).
-    contact_slowdown_force_n: float = 0.3
+    contact_slowdown_force_n: float = 0.8
     contact_min_step_mm: float = 0.5
-    contact_max_step_mm: float = 1.8
-    contact_speed_ticks_s: int = 450               # Must be > 0 (Feetech 0 = unrestricted max!)
+    contact_max_step_mm: float = 2.5
+    contact_speed_ticks_s: int = 600               # Must be > 0 (Feetech 0 = unrestricted max!)
     force_guard_release_ratio: float = 0.5         # Hysteresis fraction of max_grasp_force_n
     force_guard_overshoot_ratio: float = 1.35      # Pull back to cur_w only on sharp peak overshoot
 

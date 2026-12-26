@@ -226,7 +226,10 @@ def test_safety_validation_and_slew_limits() -> None:
     )
     robot.connect()
     try:
-        assert robot._effective_max_grasp_force_n() <= 8.0
+        assert robot.gripper is not None
+        assert robot._effective_max_grasp_force_n() == pytest.approx(
+            robot.gripper.cfg.control.max_safe_force_n
+        )
         applied = robot.send_action(
             {"gripper.pos": 0.0, "left_finger.pos": 80.0, "right_finger.pos": -80.0}
         )

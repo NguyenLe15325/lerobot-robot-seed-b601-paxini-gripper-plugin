@@ -12,9 +12,9 @@
   Joints (nq = nv = 10):
     0..5 : joint1..joint6       (6x RobStride revolute arm joints)
     6    : left_slider_joint    (prismatic +X, [0.0, 0.051525] m = half jaw width)
-    7    : left_finger_joint    (revolute +X, [-pi/2, +pi/2] rad, STS3215 ID 2)
+    7    : left_finger_joint    (revolute +X, [-2.7925, +2.7925] rad / ±160 deg, STS3215 ID 2)
     8    : right_slider_joint   (prismatic -X, [0.0, 0.051525] m, mimics left_slider_joint)
-    9    : right_finger_joint   (revolute +X, [-pi/2, +pi/2] rad, STS3215 ID 3)
+    9    : right_finger_joint   (revolute +X, [-2.7925, +2.7925] rad / ±160 deg, STS3215 ID 3)
 
   End-effector TCP frame: gripper_tcp_link (Z = +0.15295 m from 2-M7-STATOR bottom face).
 -->

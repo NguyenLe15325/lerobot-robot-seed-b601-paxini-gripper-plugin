@@ -18,7 +18,7 @@ Standalone LeRobot `Robot` plugin (`seeed_b601_rs_paxini_follower`) integrating 
 - **Industrial Hardware Safety**:
   - Single-turn `[0, 4095]` Feetech EEPROM safety verification before enabling gripper torque
   - Safe auto-homing on `connect()` (`open 102 mm → center fingers 0° → tare tactile in free air`) so Tick 1 matches the teleoperator with zero jump and zero pad self-contact
-  - 3-layer tactile force-guarded closing (`max_grasp_force_n` clamped `<= 8.0 N` hardware ceiling, tactile disconnect fail-safe `hold`/`disable`, emergency STS3250 jam cutoff) + anti-windup applied-action return
+  - 3-layer tactile force-guarded closing (`max_grasp_force_n` clamped `<= max_safe_force_n` hardware ceiling, tactile disconnect fail-safe `hold`/`disable`, emergency STS3250 jam cutoff) + anti-windup applied-action return
   - Per-tick slew caps on both arm (`max_relative_target`) and gripper (`max_gripper_step_mm`, `max_finger_step_deg`)
   - RobStride MOS overheat protection (`115°C` warn / `125°C` abort / `135°C` emergency disable), Feetech thermal/voltage warnings, and two-stage arm `safe_zero()` on disconnect (preserving gripped payloads by default)
   - Non-blocking background USB recovery (`auto_reconnect_usb=True`) for FE-URT-1 servos (re-verifies single-turn `[0, 4095]` EEPROM limits and syncs live pose without dropping objects), PaXini tactile board (preserves free-air tare offsets and resumes force guard), and USB cameras (serves cached frames while reconnecting so the 6-DOF arm never drops mid-air)
