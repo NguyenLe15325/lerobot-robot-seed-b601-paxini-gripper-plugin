@@ -206,6 +206,7 @@ class B601PaxiniMetaQuest3Teleop(Teleoperator):
             packet_timeout_s=self.config.packet_timeout_s,
             control_profile=self.config.control_profile,
             precision_scale=self.config.precision_scale,
+            gripper_precision_scale=self.config.gripper_precision_scale,
             trigger_precision_threshold=self.config.trigger_precision_threshold,
             stick_deadzone=self.config.stick_deadzone,
             stick_axis_dominance_ratio=self.config.stick_axis_dominance_ratio,
@@ -501,7 +502,7 @@ class B601PaxiniMetaQuest3Teleop(Teleoperator):
             target_pos, target_rot = mapped.target_pos, mapped.target_rot
             pos_err, rot_err = 0.0, 0.0
             converged, limit_hit, step_clamped = True, False, False
-            viz_status = "idle"
+            viz_status = "precision" if mapped.precision_mode else "idle"
 
         q_full = self._kin.build_full_q(
             self._q_arm,
@@ -523,6 +524,8 @@ class B601PaxiniMetaQuest3Teleop(Teleoperator):
         status_pkt: dict[str, Any] = {
             "clutch": mapped.clutch_engaged,
             "precision_mode": mapped.precision_mode,
+            "precision_scale": float(self.config.precision_scale),
+            "gripper_precision_scale": float(self.config.gripper_precision_scale),
             "position_only": mapped.position_only,
             "homing": self._homing_active,
             "finger_centering": self._finger_center_active,

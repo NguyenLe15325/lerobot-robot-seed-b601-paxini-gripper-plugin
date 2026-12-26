@@ -54,13 +54,14 @@ class B601PaxiniMetaQuest3TeleopConfig(TeleoperatorConfig):
     #     Thumbstick Y = continuous finger pitch (Up/Forward = pitch DOWN, Down/Back = pitch UP),
     #     Thumbstick X = continuous jaw width (Right hand: Right=open / Left=grip;
     #                    Left hand: Left=open / Right=grip),
-    #     Hold Index Trigger = Precision "Snail Mode" (precision_scale speed),
+    #     Hold Index Trigger = Precision "Snail Mode" (arm: precision_scale, jaws & fingers: gripper_precision_scale),
     #     Click Thumbstick = smoothly home fingers to 0 deg (without moving jaw servo).
     # - "trigger_jaws":
     #     Index Trigger = continuous analog jaw width (squeeze closes),
     #     Thumbstick Y = sync finger pitch, Thumbstick X = differential finger roll.
     control_profile: ControlProfile = "joystick_precision"
     precision_scale: float = 0.35
+    gripper_precision_scale: float = 0.2
     trigger_precision_threshold: float = 0.35
 
     # Thumbstick shaping & anti-crosstalk (prevents accidental finger twist while grasping).

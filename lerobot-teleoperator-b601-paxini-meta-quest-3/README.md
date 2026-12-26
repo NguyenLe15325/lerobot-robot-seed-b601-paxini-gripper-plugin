@@ -11,7 +11,7 @@ Standalone LeRobot `Teleoperator` plugin (`b601_paxini_meta_quest_3`) for **9-DO
 - **Combined B601-RS + PaXini v2.0.0 URDF & MeshCat 3D Preview**: Pivots 6-DOF rotations accurately around `gripper_tcp_link` (`152.95 mm` from the `2-M7-STATOR` flange) and animates arm + opposing jaw sliders + `±160°` rotating tactile fingers in real time.
 - **Zero-Jump Startup Sync**: Starts at exact hardware neutral (`arm = [0..0]°`, `gripper = 102.0 mm` open, `fingers = 0.0°`) matching `SeeedB601RSPaxiniFollower.connect()`.
 - **Industrial Teleop Ergonomics**:
-  - Default `joystick_precision` profile: Thumbstick Y = finger pitch (Up/Forward = pitch down, Down/Back = pitch up, `±158°`), Thumbstick X = handed jaw width (Right hand: Right = open / Left = grip; Left hand: Left = open / Right = grip) with dominant-axis anti-crosstalk, Index Trigger hold = `0.35×` precision snail mode (with discontinuity-free re-anchoring), Click Thumbstick = smooth finger-only home (`0°`), A/X = arm-only home.
+  - Default `joystick_precision` profile: Thumbstick Y = finger pitch (Up/Forward = pitch down, Down/Back = pitch up, `±158°`), Thumbstick X = handed jaw width (Right hand: Right = open / Left = grip; Left hand: Left = open / Right = grip) with dominant-axis anti-crosstalk, Index Trigger hold = precision snail mode (`0.35×` arm with discontinuity-free re-anchoring, `0.2×` jaws & fingers, active with or without arm clutch), Click Thumbstick = smooth finger-only home (`0°`), A/X = arm-only home.
   - Optional `trigger_jaws` profile: Index Trigger = analog jaw width, Thumbstick Y = sync finger pitch, Thumbstick X = differential finger roll.
   - `send_feedback()` anti-windup clamp + live WebXR tactile force HUD + controller haptic pulse on tactile contact / force guard.
 
@@ -22,7 +22,7 @@ Standalone LeRobot `Teleoperator` plugin (`b601_paxini_meta_quest_3`) for **9-DO
 | **Grip (Squeeze)** | **Deadman clutch** — hold to track 6-DOF arm motion; release to freeze & reposition hand |
 | **Thumbstick Up / Down (Y)** | **Continuous finger pitch** (`±158°`, synchronized `L == R`) — Up/Forward pitches fingertips DOWN (`+deg`), Down/Back pitches fingertips UP (`-deg`); release holds |
 | **Thumbstick Left / Right (X)** | **Continuous jaw open / grip** (`0–102 mm`, handedness-aware) — **Right hand**: Right = Open, Left = Grip; **Left hand**: Left = Open, Right = Grip; release holds |
-| **Index Trigger (Hold)** | **Precision ("Snail") Mode** — smoothly scales arm, jaw, and finger speed to `0.35×` for delicate tactile work |
+| **Index Trigger (Hold)** | **Precision ("Snail") Mode** — smoothly scales arm speed to `0.35×` (`precision_scale`) and jaw/finger speed & step caps to `0.2×` (`gripper_precision_scale`) for delicate tactile work (works with or without Grip clutch held) |
 | **Click Thumbstick** | **Smooth Finger-Only Home** — smoothly centers L/R rotating fingers to `0°` (keeps arm pose & jaw width untouched) |
 | **A (Right) / X (Left)** | **Smooth Arm-Only Home** — returns 6-DOF arm → `0°` (keeps jaw width & rotating finger angles untouched) |
 | **B (Right) / Y (Left)** | Single tap: toggle orientation lock (position-only arm) · **Double-tap**: align / lock forward (`+X`) to controller pointer |

@@ -145,7 +145,7 @@
       • <strong>Hold Grip</strong>: Deadman clutch — engage 6-DOF arm tracking<br/>
       • <span id="jaw-legend-item"><strong>Thumbstick Right / Left</strong>: Open / grip jaws (0–102 mm); release holds</span><br/>
       • <strong>Thumbstick Up / Down</strong>: Pitch tactile fingers down / up (±158°); release holds<br/>
-      • <strong>Hold Index Trigger</strong>: Precision ("Snail") mode (0.35× speed)<br/>
+      • <span id="precision-legend-item"><strong>Hold Index Trigger</strong>: Precision ("Snail") mode (arm 0.35×, jaws &amp; fingers 0.2×)</span><br/>
       • <strong>Click Thumbstick</strong>: Home tactile fingers to 0° (keeps arm &amp; jaw width)<br/>
       • <strong>A / X</strong>: Smooth arm-only return to home (keeps jaws &amp; fingers)<br/>
       • <strong>B / Y</strong>: Pos-only toggle (double-tap: align forward +X)
@@ -157,6 +157,7 @@
     const handSelect = document.getElementById("hand-select");
     const jawGaugeTitle = document.getElementById("jaw-gauge-title");
     const jawLegendItem = document.getElementById("jaw-legend-item");
+    const precisionLegendItem = document.getElementById("precision-legend-item");
     if (params.get("hand") === "left" || params.get("hand") === "right") {
       handSelect.value = params.get("hand");
     }
@@ -223,7 +224,17 @@
       };
     }
 
+    function formatScale(val, fallback) {
+      const n = typeof val === "number" && Number.isFinite(val) ? val : fallback;
+      return `${Number(n.toFixed(2))}×`;
+    }
+
     function updateStatusUI(st) {
+      const armScaleStr = formatScale(st.precision_scale, 0.35);
+      const gripScaleStr = formatScale(st.gripper_precision_scale, 0.2);
+      precisionLegendItem.innerHTML =
+        `<strong>Hold Index Trigger</strong>: Precision ("Snail") mode (arm ${armScaleStr}, jaws &amp; fingers ${gripScaleStr})`;
+
       if (typeof st.gripper_width_mm === "number") {
         const pct = Math.max(0, Math.min(100, (st.gripper_width_mm / 102.0) * 100.0));
         gripperBar.style.width = `${pct.toFixed(0)}%`;
@@ -235,17 +246,27 @@
         fingerDot.style.left = `${pct.toFixed(1)}%`;
         fingerLabel.textContent = `L: ${st.left_finger_deg.toFixed(1)}° | R: ${st.right_finger_deg.toFixed(1)}°`;
       }
+      gripperBar.style.background = st.precision_mode ? "var(--precision)" : "var(--info)";
+      fingerDot.style.background = st.precision_mode ? "var(--precision)" : "var(--accent)";
+
       if (st.homing) {
         ikPill.textContent = "IK: Homing";
         ikPill.className = "pill warn";
       } else if (!st.clutch) {
-        ikPill.textContent = st.position_only ? "Hold (Pos-Only)" : "Hold (Release Clutch)";
-        ikPill.className = "pill";
+        if (st.precision_mode) {
+          ikPill.textContent = `Hold + Gripper Precision ${gripScaleStr}`;
+          ikPill.className = "pill prec";
+        } else {
+          ikPill.textContent = st.position_only ? "Hold (Pos-Only)" : "Hold (Release Clutch)";
+          ikPill.className = "pill";
+        }
       } else if (st.limit_hit || st.converged === false) {
         ikPill.textContent = "IK: Limit / Reach!";
         ikPill.className = "pill err";
       } else if (st.precision_mode) {
-        ikPill.textContent = st.position_only ? "Precision (Pos-Only)" : "Precision 0.35×";
+        ikPill.textContent = st.position_only
+          ? `Precision ${armScaleStr} / Grip ${gripScaleStr} (Pos-Only)`
+          : `Precision ${armScaleStr} / Grip ${gripScaleStr}`;
         ikPill.className = "pill prec";
       } else {
         ikPill.textContent = st.position_only ? "Tracking (Pos-Only)" : "Tracking 6-DOF";

@@ -80,6 +80,7 @@ class MapperConfig:
 
     control_profile: ControlProfile = "joystick_precision"
     precision_scale: float = 0.35
+    gripper_precision_scale: float = 0.2
     trigger_precision_threshold: float = 0.35
 
     stick_deadzone: float = 0.14
@@ -426,6 +427,9 @@ class QuestPoseMapper:
             self._precision_mode = want_precision
 
         speed_mult = float(self.config.precision_scale) if self._precision_mode else 1.0
+        gripper_speed_mult = (
+            max(0.0, float(self.config.gripper_precision_scale)) if self._precision_mode else 1.0
+        )
 
         if self._clutch_engaged:
             eff_pos_scale = self.config.pos_scale * speed_mult
@@ -462,11 +466,10 @@ class QuestPoseMapper:
             if allow_jaw and vx != 0.0:
                 hand_sign = -1.0 if state.handedness == "left" else 1.0
                 jaw_sign = (-1.0 if self.config.gripper_invert else 1.0) * hand_sign
-                delta_mm = jaw_sign * vx * float(self.config.gripper_speed_mm_s) * speed_mult * dt
+                delta_mm = jaw_sign * vx * float(self.config.gripper_speed_mm_s) * gripper_speed_mult * dt
                 if self.config.gripper_max_step_mm > 0.0:
-                    delta_mm = float(
-                        np.clip(delta_mm, -self.config.gripper_max_step_mm, self.config.gripper_max_step_mm)
-                    )
+                    max_step_mm = float(self.config.gripper_max_step_mm) * gripper_speed_mult
+                    delta_mm = float(np.clip(delta_mm, -max_step_mm, max_step_mm))
                 min_allowed = (
                     max(self.config.gripper_min_width_mm, self._closing_floor_mm)
                     if (self._closing_floor_mm is not None and delta_mm < 0.0)
@@ -486,11 +489,10 @@ class QuestPoseMapper:
             if allow_finger and vy != 0.0:
                 finger_input_active = True
                 f_sign = -1.0 if self.config.finger_invert else 1.0
-                delta_deg = f_sign * vy * float(self.config.finger_speed_deg_s) * speed_mult * dt
+                delta_deg = f_sign * vy * float(self.config.finger_speed_deg_s) * gripper_speed_mult * dt
                 if self.config.finger_max_step_deg > 0.0:
-                    delta_deg = float(
-                        np.clip(delta_deg, -self.config.finger_max_step_deg, self.config.finger_max_step_deg)
-                    )
+                    max_step_deg = float(self.config.finger_max_step_deg) * gripper_speed_mult
+                    delta_deg = float(np.clip(delta_deg, -max_step_deg, max_step_deg))
                 self._left_finger_deg = float(
                     np.clip(
                         self._left_finger_deg + delta_deg,

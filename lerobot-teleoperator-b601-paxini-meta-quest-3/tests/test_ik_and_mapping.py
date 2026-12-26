@@ -225,6 +225,129 @@ def test_precision_mode_reanchors_without_position_jump() -> None:
     assert np.allclose(out3.target_pos, out2.target_pos + np.array([0.0, 0.0, 0.035]), atol=1e-6)
 
 
+def test_gripper_precision_scale_applies_to_jaws_fingers_and_step_caps() -> None:
+    cfg = MapperConfig(
+        control_profile="joystick_precision",
+        smoothing_alpha=1.0,
+        stick_deadzone=0.0,
+        precision_scale=0.35,
+        gripper_precision_scale=0.2,
+        trigger_precision_threshold=0.35,
+        gripper_speed_mm_s=100.0,
+        gripper_max_step_mm=5.0,
+        finger_speed_deg_s=100.0,
+        finger_max_step_deg=6.0,
+    )
+    p0 = np.array([0.3, 0.0, 0.25])
+    mapper = QuestPoseMapper(
+        p0,
+        np.eye(3),
+        cfg,
+        initial_gripper_width_mm=80.0,
+        initial_left_finger_deg=0.0,
+        initial_right_finger_deg=0.0,
+    )
+
+    t = 1.0
+    mapper.update(ControllerState(connected=True, timestamp=t, handedness="right"), t, p0, np.eye(3))
+
+    # 1. Clutch RELEASED + Index Trigger held -> precision_mode active for jaws at 0.2x (step cap also scaled!).
+    #    Unclamped delta = 100 * 0.2 * 0.04 = 0.8 mm (< 5.0 * 0.2 = 1.0 mm).
+    t += 0.04
+    out_jaw_prec = mapper.update(
+        ControllerState(
+            connected=True,
+            timestamp=t,
+            handedness="right",
+            grip=0.0,
+            trigger=0.8,
+            thumbstick=(-1.0, 0.0),
+        ),
+        t,
+        p0,
+        np.eye(3),
+    )
+    assert out_jaw_prec.clutch_engaged is False
+    assert out_jaw_prec.precision_mode is True
+    assert np.isclose(out_jaw_prec.gripper_width_mm, 80.0 - 0.8, atol=1e-6)
+
+    # 2. Large dt (0.1 s): unclamped delta = 100 * 0.2 * 0.1 = 2.0 mm, must be capped to 5.0 * 0.2 = 1.0 mm!
+    t += 0.1
+    out_jaw_capped = mapper.update(
+        ControllerState(
+            connected=True,
+            timestamp=t,
+            handedness="right",
+            grip=0.0,
+            trigger=0.8,
+            thumbstick=(-1.0, 0.0),
+        ),
+        t,
+        p0,
+        np.eye(3),
+    )
+    assert np.isclose(out_jaw_capped.gripper_width_mm, out_jaw_prec.gripper_width_mm - 1.0, atol=1e-6)
+
+    # 3. Clutch RELEASED + Index Trigger held -> rotating fingers also scale by 0.2x and respect scaled step cap!
+    #    Unclamped delta = 100 * 0.2 * 0.05 = 1.0 deg (< 6.0 * 0.2 = 1.2 deg).
+    t += 0.05
+    out_finger_prec = mapper.update(
+        ControllerState(
+            connected=True,
+            timestamp=t,
+            handedness="right",
+            grip=0.0,
+            trigger=0.8,
+            thumbstick=(0.0, -1.0),
+        ),
+        t,
+        p0,
+        np.eye(3),
+    )
+    assert out_finger_prec.precision_mode is True
+    assert np.isclose(out_finger_prec.left_finger_deg, 1.0, atol=1e-6)
+    assert np.isclose(out_finger_prec.right_finger_deg, 1.0, atol=1e-6)
+
+    # Large dt (0.1 s): unclamped delta = 100 * 0.2 * 0.1 = 2.0 deg, capped to 6.0 * 0.2 = 1.2 deg!
+    t += 0.1
+    out_finger_capped = mapper.update(
+        ControllerState(
+            connected=True,
+            timestamp=t,
+            handedness="right",
+            grip=1.0,
+            trigger=0.8,
+            thumbstick=(0.0, -1.0),
+        ),
+        t,
+        p0,
+        np.eye(3),
+    )
+    assert out_finger_capped.clutch_engaged is True
+    assert out_finger_capped.precision_mode is True
+    assert np.isclose(out_finger_capped.left_finger_deg, out_finger_prec.left_finger_deg + 1.2, atol=1e-6)
+    assert np.isclose(out_finger_capped.right_finger_deg, out_finger_prec.right_finger_deg + 1.2, atol=1e-6)
+
+    # 4. Trigger released -> full 1.0x speed resumes (100 * 1.0 * 0.04 = 4.0 mm).
+    w_before_full = out_finger_capped.gripper_width_mm
+    t += 0.04
+    out_full = mapper.update(
+        ControllerState(
+            connected=True,
+            timestamp=t,
+            handedness="right",
+            grip=0.0,
+            trigger=0.0,
+            thumbstick=(-1.0, 0.0),
+        ),
+        t,
+        p0,
+        np.eye(3),
+    )
+    assert out_full.precision_mode is False
+    assert np.isclose(out_full.gripper_width_mm, w_before_full - 4.0, atol=1e-6)
+
+
 def test_thumbstick_click_homes_fingers_and_double_tap_b_aligns_forward() -> None:
     cfg = MapperConfig(double_tap_window_s=0.35)
     mapper = QuestPoseMapper(np.array([0.3, 0.0, 0.25]), np.eye(3), cfg)

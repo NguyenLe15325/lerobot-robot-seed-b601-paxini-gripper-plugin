@@ -252,6 +252,71 @@ def test_arm_home_button_and_thumbstick_click_finger_home_are_independent() -> N
         teleop.disconnect()
 
 
+def test_clutch_free_gripper_precision_mode_publishes_status_and_scales_speed() -> None:
+    teleop = B601PaxiniMetaQuest3Teleop(
+        B601PaxiniMetaQuest3TeleopConfig(
+            id="grip_prec_test",
+            enable_visualizer=False,
+            start_server=False,
+            precision_scale=0.35,
+            gripper_precision_scale=0.2,
+            gripper_speed_mm_s=100.0,
+            gripper_max_step_mm=20.0,
+            finger_speed_deg_s=100.0,
+            finger_max_step_deg=20.0,
+        )
+    )
+    teleop.connect()
+    try:
+        t = time.monotonic()
+        teleop.inject_controller_state(
+            ControllerState(connected=True, timestamp=t, handedness="right", grip=0.0, trigger=0.8)
+        )
+        act0 = teleop.get_action()
+        assert teleop.last_telemetry is not None
+        assert teleop.last_telemetry.clutch_engaged is False
+        assert teleop.last_telemetry.precision_mode is True
+        assert teleop._server is not None
+        assert teleop._server._status_payload["precision_mode"] is True
+        assert np.isclose(teleop._server._status_payload["precision_scale"], 0.35)
+        assert np.isclose(teleop._server._status_payload["gripper_precision_scale"], 0.2)
+
+        # Close jaws for 0.05 s with Trigger held (0.2x) vs 0.05 s without Trigger (1.0x).
+        time.sleep(0.05)
+        t = time.monotonic()
+        teleop.inject_controller_state(
+            ControllerState(
+                connected=True,
+                timestamp=t,
+                handedness="right",
+                grip=0.0,
+                trigger=0.8,
+                thumbstick=(-1.0, 0.0),
+            )
+        )
+        act_prec = teleop.get_action()
+        delta_prec = act0["gripper.pos"] - act_prec["gripper.pos"]
+        assert delta_prec > 0.0
+
+        time.sleep(0.05)
+        t = time.monotonic()
+        teleop.inject_controller_state(
+            ControllerState(
+                connected=True,
+                timestamp=t,
+                handedness="right",
+                grip=0.0,
+                trigger=0.0,
+                thumbstick=(-1.0, 0.0),
+            )
+        )
+        act_full = teleop.get_action()
+        delta_full = act_prec["gripper.pos"] - act_full["gripper.pos"]
+        assert delta_full > 2.5 * delta_prec
+    finally:
+        teleop.disconnect()
+
+
 def test_webxr_https_and_wss_loopback(tmp_path) -> None:
     server = WebXRServer(host="127.0.0.1", port=0, use_ssl=True, cert_dir=tmp_path, handedness="right")
     server.start()
