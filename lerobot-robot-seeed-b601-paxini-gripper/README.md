@@ -37,24 +37,10 @@ pip install -e ./lerobot-robot-seeed-b601-paxini-gripper
 
 ```bash
 # Live teleoperation with Meta Quest 3
-lerobot-teleoperate \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.max_relative_target=5.0 \
-  --robot.gravity_compensation=true \
-  --teleop.type=b601_paxini_meta_quest_3 \
-  --teleop.id=quest3_leader
+lerobot-teleoperate --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.max_relative_target=5.0 --robot.gravity_compensation=true --teleop.type=b601_paxini_meta_quest_3 --teleop.id=quest3_leader
 
 # Offline mock test (no physical arm or gripper required)
-lerobot-teleoperate \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_mock \
-  --robot.mock_arm=true \
-  --robot.gripper_mock=true \
-  --teleop.type=b601_paxini_meta_quest_3 \
-  --teleop.id=quest3_leader
+lerobot-teleoperate --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_mock --robot.mock_arm=true --robot.gripper_mock=true --teleop.type=b601_paxini_meta_quest_3 --teleop.id=quest3_leader
 ```
 
 ### Calibration & Recalibration
@@ -71,11 +57,7 @@ paxini-gripper calibrate-sensors   # Hardware zero calibration (keep both pads c
 - **To recalibrate the 6-DOF arm intentionally** (press `c` when prompted, or delete the saved `.json` file):
 
 ```bash
-lerobot-calibrate \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan
+lerobot-calibrate --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan
 ```
 
 ## Running Tests

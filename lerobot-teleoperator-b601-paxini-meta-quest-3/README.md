@@ -56,15 +56,7 @@ python scripts/test_teleop_sim.py --no-ssl --hand right
 ## Usage with LeRobot & Physical B601-RS + PaXini v2
 
 ```bash
-lerobot-teleoperate \
-  --teleop.type=b601_paxini_meta_quest_3 \
-  --teleop.id=quest3_leader \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.max_relative_target=5.0 \
-  --robot.gravity_compensation=true
+lerobot-teleoperate --teleop.type=b601_paxini_meta_quest_3 --teleop.id=quest3_leader --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.max_relative_target=5.0 --robot.gravity_compensation=true
 ```
 
 Optional flags: add `--teleop.wait_for_client=false` (skip waiting for Quest 3 before starting the loop), `--teleop.handedness=left`, `--teleop.control_profile=trigger_jaws`, `--teleop.use_ssl=false` (with USB-C `adb reverse`), or `--teleop.enable_visualizer=false` (headless). Active URLs are also saved to `~/.cache/lerobot_teleoperator_b601_paxini_meta_quest_3/urls.txt`.
@@ -83,11 +75,7 @@ paxini-gripper calibrate-sensors   # Hardware zero calibration (keep pads untouc
 - **To recalibrate the 6-DOF arm intentionally** (press `c` when prompted, or delete the saved `.json` file):
 
 ```bash
-lerobot-calibrate \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan
+lerobot-calibrate --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan
 ```
 
 ## Running Tests

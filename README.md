@@ -37,8 +37,7 @@ pip install "rerun-sdk>=0.24.0,<0.34.0" pyrealsense2
 
 ```bash
 # Dry-run Pinocchio IK + MeshCat 3D preview + Mock B601-RS/PaXini Robot (45 mm virtual object)
-python lerobot-teleoperator-b601-paxini-meta-quest-3/scripts/test_teleop_sim.py \
-  --mock figure8 --with-mock-robot
+python lerobot-teleoperator-b601-paxini-meta-quest-3/scripts/test_teleop_sim.py --mock figure8 --with-mock-robot
 ```
 
 ### 2. Calibration & Recalibration
@@ -54,11 +53,7 @@ paxini-gripper calibrate-sensors   # Hardware zero calibration (keep pads untouc
 - **6-DOF B601-RS arm calibration:** Keep the same `--robot.id` across runs to automatically reuse `~/.cache/huggingface/lerobot/calibration/robots/seeed_b601_rs_paxini_follower/<robot.id>.json`. To calibrate or recalibrate intentionally (press `c` when prompted, or delete the saved `.json` file):
 
 ```bash
-lerobot-calibrate \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan
+lerobot-calibrate --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan
 ```
 
 ### 3. Physical Robot Teleoperation (`lerobot-teleoperate`)
@@ -66,24 +61,10 @@ lerobot-calibrate \
 Default setup with **Intel RealSense D405** as wrist camera (`pip install pyrealsense2`; replace `'RealSense D405'` with your serial from `lerobot-find-cameras realsense` if multiple RealSense cameras are connected):
 
 ```bash
-lerobot-teleoperate \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=true \
-  --robot.include_tactile_images=true \
-  --robot.gravity_compensation=true \
-  --robot.max_relative_target=5.0 \
-  --teleop.type=b601_paxini_meta_quest_3 \
-  --teleop.id=quest3_leader \
-  --teleop.enable_visualizer=false \
-  --fps=30 \
-  --display_data=true
+lerobot-teleoperate --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" --robot.include_tactile_wrench=true --robot.include_tactile_images=true --robot.gravity_compensation=true --robot.max_relative_target=5.0 --teleop.type=b601_paxini_meta_quest_3 --teleop.id=quest3_leader --teleop.enable_visualizer=false --fps=30 --display_data=true
 ```
 
-*(On Windows PowerShell, replace `\` with backtick `` ` ``. Omit `--robot.cameras=...` and `--display_data=true` to run without a camera.)*
+*(Single-line commands work identically in Windows PowerShell, CMD, Linux bash, and macOS zsh. Omit `--robot.cameras=...` and `--display_data=true` to run without a camera.)*
 
 ### 4. Downstream Imitation Learning (Record, Visualize, Replay, Train, Rollout)
 

@@ -82,7 +82,7 @@ Note the camera indices (OpenCV) or serial numbers (RealSense). The names you pi
 > - To guarantee identical feature dimensions across `lerobot-record` → `lerobot-train` → `lerobot-rollout` on unmodified LeRobot, the record/rollout commands below use **`--robot.include_tactile_wrench=false --robot.include_tactile_images=true`** (9-D `observation.state` + `(128, 64, 3)` RGB tactile pad images).
 > - Always keep `--robot.cameras` and `--robot.include_tactile_*` **identical** between recording and rollout.
 
-> **Shell Note:** The commands below use Linux/macOS line continuations (`\`). On **Windows PowerShell**, replace `\` with backtick `` ` `` (or put the command on one line) and use `$env:HF_USER` instead of `${HF_USER}`.
+> **Cross-Platform Commands:** All CLI commands below are written as single-line commands with cross-platform quoting so you can copy-paste them directly into **Windows PowerShell, Windows CMD, Linux bash, or macOS zsh** without line-continuation edits. Replace `<HF_USER>` with your Hugging Face username (and `--robot.port=can0 --robot.can_adapter=socketcan` with your adapter, e.g. `--robot.port=COM5 --robot.can_adapter=damiao` on Windows).
 
 ---
 
@@ -91,20 +91,7 @@ Note the camera indices (OpenCV) or serial numbers (RealSense). The names you pi
 Test your cameras, 9-DOF state, and tactile streams in Rerun before recording:
 
 ```bash
-lerobot-teleoperate \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=true \
-  --robot.include_tactile_images=true \
-  --robot.gravity_compensation=true \
-  --robot.max_relative_target=5.0 \
-  --teleop.type=b601_paxini_meta_quest_3 \
-  --teleop.id=quest3_leader \
-  --fps=30 \
-  --display_data=true
+lerobot-teleoperate --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" --robot.include_tactile_wrench=true --robot.include_tactile_images=true --robot.gravity_compensation=true --robot.max_relative_target=5.0 --teleop.type=b601_paxini_meta_quest_3 --teleop.id=quest3_leader --fps=30 --display_data=true
 ```
 
 *(Pass `--teleop.enable_visualizer=false` if you don't need the extra MeshCat browser preview while Rerun is open.)*
@@ -195,41 +182,19 @@ finally:
 Generate a write-access token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens), then log in:
 
 ```bash
-hf auth login --token "${HUGGINGFACE_TOKEN}" --add-to-git-credential
-HF_USER=$(NO_COLOR=1 hf auth whoami | awk -F': *' 'NR==1 {print $2}')
-echo "$HF_USER"
+hf auth login --token "<YOUR_HF_TOKEN>" --add-to-git-credential
+hf auth whoami
 ```
 
-*(On Windows PowerShell: `$env:HF_USER = "your_hf_username"`, or pass `--dataset.push_to_hub=false` to keep the dataset strictly local.)*
+*(Pass `--dataset.push_to_hub=false` to keep datasets strictly local without logging in.)*
 
 ### Record Episodes
 
 ```bash
-lerobot-record \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=false \
-  --robot.include_tactile_images=true \
-  --robot.gravity_compensation=true \
-  --robot.max_relative_target=5.0 \
-  --teleop.type=b601_paxini_meta_quest_3 \
-  --teleop.id=quest3_leader \
-  --teleop.enable_visualizer=false \
-  --display_data=true \
-  --dataset.repo_id="${HF_USER}/b601_paxini_pick_place" \
-  --dataset.num_episodes=20 \
-  --dataset.fps=30 \
-  --dataset.episode_time_s=45 \
-  --dataset.reset_time_s=15 \
-  --dataset.single_task="Pick up the object and place it in the bin" \
-  --dataset.streaming_encoding=true \
-  --dataset.encoder_threads=2
+lerobot-record --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" --robot.include_tactile_wrench=false --robot.include_tactile_images=true --robot.gravity_compensation=true --robot.max_relative_target=5.0 --teleop.type=b601_paxini_meta_quest_3 --teleop.id=quest3_leader --teleop.enable_visualizer=false --display_data=true --dataset.repo_id="<HF_USER>/b601_paxini_pick_place" --dataset.num_episodes=20 --dataset.fps=30 --dataset.episode_time_s=45 --dataset.reset_time_s=15 --dataset.single_task="Pick up the object and place it in the bin" --dataset.streaming_encoding=true --dataset.encoder_threads=2
 ```
 
-> **Note on Timestamped Dataset Names:** By default, `lerobot-record` appends `_YYYYMMDD_HHMMSS` to `--dataset.repo_id` (e.g. `${HF_USER}/b601_paxini_pick_place_20261223_193000`). Use that full timestamped name in all downstream commands below, or pass `--dataset.no_stamp=true` to keep the exact repo ID.
+> **Note on Timestamped Dataset Names:** By default, `lerobot-record` appends `_YYYYMMDD_HHMMSS` to `--dataset.repo_id` (e.g. `<HF_USER>/b601_paxini_pick_place_20261223_193000`). Use that full timestamped name in all downstream commands below, or pass `--dataset.no_stamp=true` to keep the exact repo ID.
 
 > **Local-Only Recording:** Add `--dataset.push_to_hub=false` to skip Hub upload. Datasets are saved locally under `~/.cache/huggingface/lerobot/<repo_id>`.
 
@@ -244,25 +209,7 @@ lerobot-record \
 Pass `--resume=true` with the **full timestamped `repo_id`** and set `--dataset.num_episodes` to the number of **additional** episodes to add:
 
 ```bash
-lerobot-record \
-  --resume=true \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=false \
-  --robot.include_tactile_images=true \
-  --robot.gravity_compensation=true \
-  --robot.max_relative_target=5.0 \
-  --teleop.type=b601_paxini_meta_quest_3 \
-  --teleop.id=quest3_leader \
-  --teleop.enable_visualizer=false \
-  --dataset.repo_id="${HF_USER}/b601_paxini_pick_place_YYYYMMDD_HHMMSS" \
-  --dataset.root="$HOME/.cache/huggingface/lerobot/${HF_USER}/b601_paxini_pick_place_YYYYMMDD_HHMMSS" \
-  --dataset.num_episodes=10 \
-  --dataset.fps=30 \
-  --dataset.single_task="Pick up the object and place it in the bin"
+lerobot-record --resume=true --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" --robot.include_tactile_wrench=false --robot.include_tactile_images=true --robot.gravity_compensation=true --robot.max_relative_target=5.0 --teleop.type=b601_paxini_meta_quest_3 --teleop.id=quest3_leader --teleop.enable_visualizer=false --dataset.repo_id="<HF_USER>/b601_paxini_pick_place_YYYYMMDD_HHMMSS" --dataset.num_episodes=10 --dataset.fps=30 --dataset.single_task="Pick up the object and place it in the bin"
 ```
 
 ### Practical Data-Collection Tips for B601-RS + PaXini v2
@@ -289,9 +236,7 @@ https://huggingface.co/spaces/lerobot/visualize_dataset?path=/<HF_USER>/b601_pax
 Inspect cameras, 9-DOF actions, and `(128, 64, 3)` tactile pad images locally in Rerun:
 
 ```bash
-lerobot-dataset-viz \
-  --repo-id="${HF_USER}/b601_paxini_pick_place_YYYYMMDD_HHMMSS" \
-  --episode-index=0
+lerobot-dataset-viz --repo-id="<HF_USER>/b601_paxini_pick_place_YYYYMMDD_HHMMSS" --episode-index=0
 ```
 
 ---
@@ -301,15 +246,7 @@ lerobot-dataset-viz \
 Replay a recorded episode open-loop on the physical robot to verify repeatability and hardware timing before spending GPU hours training:
 
 ```bash
-lerobot-replay \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.gravity_compensation=true \
-  --robot.max_relative_target=5.0 \
-  --dataset.repo_id="${HF_USER}/b601_paxini_pick_place_YYYYMMDD_HHMMSS" \
-  --dataset.episode=0
+lerobot-replay --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.gravity_compensation=true --robot.max_relative_target=5.0 --dataset.repo_id="<HF_USER>/b601_paxini_pick_place_YYYYMMDD_HHMMSS" --dataset.episode=0
 ```
 
 > **Safety:** Clear the workspace before running `lerobot-replay` and place the object in the same starting position as episode 0. Tactile `force_guard` remains active automatically during replay.
@@ -323,17 +260,7 @@ lerobot-replay \
 ### Local GPU Training (ACT Example)
 
 ```bash
-lerobot-train \
-  --dataset.repo_id="${HF_USER}/b601_paxini_pick_place_YYYYMMDD_HHMMSS" \
-  --policy.type=act \
-  --output_dir=outputs/train/act_b601_paxini \
-  --job_name=act_b601_paxini \
-  --policy.device=cuda \
-  --steps=50000 \
-  --batch_size=8 \
-  --save_freq=10000 \
-  --trackio.enable=true \
-  --policy.repo_id="${HF_USER}/act_b601_paxini"
+lerobot-train --dataset.repo_id="<HF_USER>/b601_paxini_pick_place_YYYYMMDD_HHMMSS" --policy.type=act --output_dir=outputs/train/act_b601_paxini --job_name=act_b601_paxini --policy.device=cuda --steps=50000 --batch_size=8 --save_freq=10000 --trackio.enable=true --policy.repo_id="<HF_USER>/act_b601_paxini"
 ```
 
 - Pass `--policy.push_to_hub=false` to train strictly locally without uploading to the Hub.
@@ -343,9 +270,7 @@ lerobot-train \
 ### Resume Training from Checkpoint
 
 ```bash
-lerobot-train \
-  --config_path=outputs/train/act_b601_paxini/checkpoints/last/pretrained_model/train_config.json \
-  --resume=true
+lerobot-train --config_path=outputs/train/act_b601_paxini/checkpoints/last/pretrained_model/train_config.json --resume=true
 ```
 
 ### Cloud GPU Training via Hugging Face Jobs
@@ -353,12 +278,7 @@ lerobot-train \
 If your workstation doesn't have enough VRAM, offload training directly to a Hub GPU:
 
 ```bash
-lerobot-train \
-  --dataset.repo_id="${HF_USER}/b601_paxini_pick_place_YYYYMMDD_HHMMSS" \
-  --policy.type=act \
-  --policy.repo_id="${HF_USER}/act_b601_paxini" \
-  --job.target=a10g-small \
-  --save_checkpoint_to_hub=true
+lerobot-train --dataset.repo_id="<HF_USER>/b601_paxini_pick_place_YYYYMMDD_HHMMSS" --policy.type=act --policy.repo_id="<HF_USER>/act_b601_paxini" --job.target=a10g-small --save_checkpoint_to_hub=true
 ```
 
 Monitor or cancel with `hf jobs logs <job-id>` / `hf jobs cancel <job-id>`.
@@ -366,8 +286,7 @@ Monitor or cancel with `hf jobs logs <job-id>` / `hf jobs cancel <job-id>`.
 ### Manual Checkpoint Upload
 
 ```bash
-hf upload "${HF_USER}/act_b601_paxini" \
-  outputs/train/act_b601_paxini/checkpoints/last/pretrained_model
+hf upload "<HF_USER>/act_b601_paxini" outputs/train/act_b601_paxini/checkpoints/last/pretrained_model
 ```
 
 ---
@@ -384,46 +303,17 @@ Use `lerobot-rollout` to run your trained policy autonomously on the B601-RS + P
 ### Mode A — Base Rollout (Quick Autonomous Evaluation, No Recording)
 
 ```bash
-lerobot-rollout \
-  --strategy.type=base \
-  --policy.path="outputs/train/act_b601_paxini/checkpoints/last/pretrained_model" \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=false \
-  --robot.include_tactile_images=true \
-  --robot.gravity_compensation=true \
-  --robot.max_relative_target=5.0 \
-  --task="Pick up the object and place it in the bin" \
-  --duration=60
+lerobot-rollout --strategy.type=base --policy.path="outputs/train/act_b601_paxini/checkpoints/last/pretrained_model" --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" --robot.include_tactile_wrench=false --robot.include_tactile_images=true --robot.gravity_compensation=true --robot.max_relative_target=5.0 --task="Pick up the object and place it in the bin" --duration=60
 ```
 
-*(You can also point `--policy.path` directly to your Hugging Face Hub repo `${HF_USER}/act_b601_paxini`, and optionally pin a step with `--policy.pretrained_revision=020000`.)*
+*(You can also point `--policy.path` directly to your Hugging Face Hub repo `<HF_USER>/act_b601_paxini`, and optionally pin a step with `--policy.pretrained_revision=020000`.)*
 
 ### Mode B — Episodic / Sentry Rollout (Evaluate & Record Evaluation Episodes)
 
 Datasets saved by `lerobot-rollout` must have a name starting with `rollout_`:
 
 ```bash
-lerobot-rollout \
-  --strategy.type=episodic \
-  --policy.path="${HF_USER}/act_b601_paxini" \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=false \
-  --robot.include_tactile_images=true \
-  --robot.gravity_compensation=true \
-  --robot.max_relative_target=5.0 \
-  --dataset.repo_id="${HF_USER}/rollout_b601_paxini_eval" \
-  --dataset.num_episodes=5 \
-  --dataset.episode_time_s=45 \
-  --dataset.reset_time_s=15 \
-  --dataset.single_task="Pick up the object and place it in the bin"
+lerobot-rollout --strategy.type=episodic --policy.path="<HF_USER>/act_b601_paxini" --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" --robot.include_tactile_wrench=false --robot.include_tactile_images=true --robot.gravity_compensation=true --robot.max_relative_target=5.0 --dataset.repo_id="<HF_USER>/rollout_b601_paxini_eval" --dataset.num_episodes=5 --dataset.episode_time_s=45 --dataset.reset_time_s=15 --dataset.single_task="Pick up the object and place it in the bin"
 ```
 
 ### Mode C — Human-in-the-Loop DAgger (`--strategy.type=dagger`) with Meta Quest 3
@@ -431,25 +321,7 @@ lerobot-rollout \
 Run the policy autonomously and seamlessly intervene with your Meta Quest 3 controller whenever the policy makes a mistake to collect corrective demonstrations:
 
 ```bash
-lerobot-rollout \
-  --strategy.type=dagger \
-  --policy.path="${HF_USER}/act_b601_paxini" \
-  --robot.type=seeed_b601_rs_paxini_follower \
-  --robot.id=b601_rs_paxini \
-  --robot.port=can0 \
-  --robot.can_adapter=socketcan \
-  --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" \
-  --robot.include_tactile_wrench=false \
-  --robot.include_tactile_images=true \
-  --robot.gravity_compensation=true \
-  --robot.max_relative_target=5.0 \
-  --teleop.type=b601_paxini_meta_quest_3 \
-  --teleop.id=quest3_leader \
-  --teleop.enable_visualizer=false \
-  --teleop.wait_for_client=false \
-  --dataset.repo_id="${HF_USER}/rollout_b601_paxini_dagger" \
-  --dataset.single_task="Pick up the object and place it in the bin" \
-  --duration=300
+lerobot-rollout --strategy.type=dagger --policy.path="<HF_USER>/act_b601_paxini" --robot.type=seeed_b601_rs_paxini_follower --robot.id=b601_rs_paxini --robot.port=can0 --robot.can_adapter=socketcan --robot.cameras="{ wrist: {type: intelrealsense, serial_number_or_name: 'RealSense D405', width: 640, height: 480, fps: 30} }" --robot.include_tactile_wrench=false --robot.include_tactile_images=true --robot.gravity_compensation=true --robot.max_relative_target=5.0 --teleop.type=b601_paxini_meta_quest_3 --teleop.id=quest3_leader --teleop.enable_visualizer=false --teleop.wait_for_client=false --dataset.repo_id="<HF_USER>/rollout_b601_paxini_dagger" --dataset.single_task="Pick up the object and place it in the bin" --duration=300
 ```
 
 ### Available Rollout Strategies
