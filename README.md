@@ -27,6 +27,10 @@ pip install -e ./lerobot-teleoperator-b601-paxini-meta-quest-3 --no-deps
 #    (installed directly so pip does not overwrite a local editable LeRobot install;
 #     on macOS use pyrealsense2-macosx instead of pyrealsense2)
 pip install "rerun-sdk>=0.24.0,<0.34.0" pyrealsense2
+
+# 4. Install LeRobot dataset, recording, replay & training dependencies
+#    (needed for lerobot-record, lerobot-dataset-viz, lerobot-replay, lerobot-train, lerobot-rollout)
+pip install "av>=15.0.0,<16.0.0" "datasets>=4.8.0,<6.0.0" "pandas>=2.0.0,<3.0.0" "jsonlines>=4.0.0,<5.0.0" "deepdiff>=7.0.1,<9.0.0" "pynput>=1.7.8,<1.9.0" "accelerate>=1.14.0,<2.0.0" "trackio>=0.44.0,<1.0.0"
 ```
 
 *(Omit `--no-deps` — or use `pip install -e "./lerobot-robot-seeed-b601-paxini-gripper[all]"` — if your environment does not already have `lerobot`, `motorbridge`, `pin`, `meshcat`, `websockets`, `cryptography`, `scipy`, and `numpy` installed.)*

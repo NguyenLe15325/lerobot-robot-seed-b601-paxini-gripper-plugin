@@ -7,6 +7,7 @@
 - **Do not modify upstream `lerobot`** outside this repository; keep all compatibility fixes self-contained here.
 - Prefer minimal, low-complexity fixes over heavy abstractions.
 - Keep all paths, configs, and docs portable across machines (never hardcode machine-specific user paths).
+- Write all documented and suggested CLI commands as **single-line cross-platform commands** (no bash `\` continuations) and avoid `<...>` angle-bracket placeholders in paths or `--dataset.repo_id` (Windows rejects `<`/`>` with `WinError 123`; use plain placeholders like `your_hf_user`).
 
 ## Hardware Safety Guardrails
 - **Never move physical robot or gripper hardware** from terminal commands without explicit user confirmation.
@@ -24,12 +25,13 @@
   - Never blind-auto-re-enable 6-DOF arm CAN motors mid-air after persistent CAN faults/watchdogs (prevents violent high-torque snaps).
 - **Hot-Loop Efficiency**:
   - Reuse fresh `get_observation()` CAN telemetry in `send_action()` (`poll_bus=not self._obs_fresh_for_action`) and cache the loaded gravity `PurePyModel` instead of re-resolving URDF paths per tick.
-- **320° Rotating Finger Range (`±160°` HW / `±158°` SW)**:
-  - Keep URDFs (both robot & teleop), Pinocchio IK limits, `mapping.py`, teleop config defaults, and `webxr/index.html` HUD bar scaling (`/ 160.0`) synchronized if finger limits ever change.
+- **Gripper Force & 320° Rotating Finger Range (`±160°` HW / `±158°` SW)**:
+  - Keep URDFs (both robot & teleop), Pinocchio IK limits, `mapping.py`, teleop config defaults, `webxr/index.html` HUD bar scaling (`/ 160.0`), and the editable sibling `paxini_tactile_gripper` repo (`config.py`, `gripper_v2.yaml`, URDF/MJCF) synchronized if finger limits or `max_safe_force_n` ceiling (`18.0 N` HW / `14.0 N` plugin default) change.
 - **RobStride RS-06 CAN Timeout (Motors 1–3)**:
   - Motors 1–3 (`rs-06`) ship with `can_timeout=4000` (~200 ms, vs ~4 s on `rs-00` Motors 4–6).
   - In `connect()`, always initialize gripper and gravity-compensation pairing **before** `configure()` enables arm motors.
   - In `configure()`, always clear errors, verify MIT mode (`0x7005 == 0`), enable motors, and immediately send zero-`kp` damping keepalive frames so Motors 1–3 do not time out with zero torque.
+  - **Do not add an in-process Python background CAN keepalive thread** to mask inter-episode `save_episode()` pauses (it shares the GIL with video encoders/Rerun, cannot guarantee hard real-time deadlines against tighter watchdogs or weaker CPUs, and upstream `rebot_b601_follower` deliberately omits it); never disable `can_timeout` (`0`) as a workaround.
 - **Safe Shutdown & Ctrl+C**:
   - `safe_zero()` must bypass `max_relative_target`.
   - `disconnect()` must skip blocking gripper shutdown motion on a 2nd `Ctrl+C` (`KeyboardInterrupt`) or `_emergency_disable_requested`, and its `finally:` block must always flush CAN disable frames and disable gripper torque.

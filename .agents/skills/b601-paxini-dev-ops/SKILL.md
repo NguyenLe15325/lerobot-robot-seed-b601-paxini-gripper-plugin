@@ -17,7 +17,7 @@ Run both plugin test suites from the repository root:
 pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-paxini-meta-quest-3/tests -v
 ```
 
-- Both plugins are editable-installed in the active LeRobot conda env (`rebot`), so code edits take effect immediately.
+- Both plugins **and** the sibling `paxini_tactile_gripper` package are editable-installed (`pip install -e`) in the `rebot` conda env, so Python/YAML source edits take effect immediately on the next process start (re-run `pip install -e ...` only if `pyproject.toml` dependencies or entry points change).
 - **Fresh Windows PowerShell sessions (unactivated conda)**: Avoid `conda run -n rebot pytest ...` (it buffers stdout and can appear hung). Instead, locate the `rebot` env path via `conda info --envs` and invoke its Python directly:
   ```powershell
   & (Join-Path (conda info --base) "envs\rebot\python.exe") -m pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-paxini-meta-quest-3/tests -v
@@ -61,7 +61,14 @@ pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-p
 
 ## 3. Downstream LeRobot Workflow Verification
 
-Refer to [IMITATION_LEARNING.md](../../../IMITATION_LEARNING.md) for full commands. Before running recording/training/visualization:
-- Visualization (`--display_data=true`): requires `rerun-sdk>=0.24.0,<0.34.0` and `pyrealsense2`.
-- Dataset recording & training (`lerobot-record`, `lerobot-train`): requires `lerobot[dataset,training]` packages (`av`, `datasets`, `pandas`, `jsonlines`, `accelerate`, `trackio`).
-- Confirm `--robot.include_tactile_wrench=false --robot.include_tactile_images=true` for real-robot recording and `lerobot-rollout`.
+Refer to [IMITATION_LEARNING.md](../../../IMITATION_LEARNING.md) for full single-line cross-platform commands. Before running recording/training/visualization:
+- **Installing missing downstream deps safely**: Never run `pip install "lerobot[dataset]"` against a local editable `lerobot` checkout (pip can overwrite the editable install). Install missing packages directly instead:
+  - Visualization: `rerun-sdk>=0.24.0,<0.34.0`, `pyrealsense2`
+  - Recording / replay / training: `av`, `datasets`, `pandas`, `jsonlines`, `deepdiff`, `pynput`, `accelerate`, `trackio` (plus `diffusers` for Diffusion Policy)
+- **Feature parity**: Confirm `--robot.include_tactile_wrench=false --robot.include_tactile_images=true` for real-robot recording and `lerobot-rollout`.
+- **Maintaining 30 Hz recording cadence & clean episode boundaries on Windows**:
+  - Pass **`--display_data=false`** during `lerobot-record` (live Rerun streaming of raw `640×480` + tactile images costs ~32 ms/tick, dragging a 30 Hz loop down to ~16.5 Hz and warping synthesized `frame_index / fps` timestamps by ~1.8×); inspect episodes offline with `lerobot-dataset-viz`.
+  - Pass **`--play_sounds=false`** so Windows PowerShell `System.Speech` TTS does not stall for 5 s between episodes.
+  - Prefer **`--dataset.rgb_encoder.vcodec=h264`** (or `auto` → `h264_nvenc` on NVIDIA GPUs) over `libsvtav1` for 3-stream streaming encoding (~6× faster episode start with lower GIL contention).
+  - Pass **`--dataset.push_to_hub=false`** for local-only recording (avoids `401 Unauthorized` on exit without a Hugging Face Write token).
+  - **Reset-window workflow**: During `reset_time_s`, press **A/X** (arm-only home) before pressing `→` to save and advance — keeps the arm parked during `save_episode()` (avoiding mid-air CAN watchdog sag) and ensures consistent episode start poses for training.
