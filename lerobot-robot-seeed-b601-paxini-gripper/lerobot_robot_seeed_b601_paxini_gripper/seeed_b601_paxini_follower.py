@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -19,7 +20,11 @@ from lerobot.robots.utils import ensure_safe_goal_position
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
 from paxini_gripper.config import load_config as load_paxini_config
 from paxini_gripper.controller import GripperController, GripperState
-from paxini_gripper.drivers.feetech_bus import FeetechBusError
+from paxini_gripper.drivers.feetech_bus import (
+    FeetechBusError,
+    FeetechSTSBus,
+    SafetyLimitError,
+)
 from paxini_gripper.drivers.paxini_sensor import PaxiniHighSpeedSensor
 
 try:
@@ -186,6 +191,11 @@ class SeeedB601PaxiniFollowerConfigBase:
     reset_fingers_on_disconnect: bool = True
     disconnect_contact_threshold_n: float = 0.5
 
+    # Non-blocking background USB recovery for FE-URT-1 servos, PaXini tactile board, and cameras.
+    auto_reconnect_usb: bool = True
+    usb_reconnect_interval_s: float = 1.5
+    tactile_reconnect_stale_s: float = 1.5
+
     # --- Switchable LeRobot observation space ---
     include_tactile_wrench: bool = True
     tactile_wrench_frame: TactileWrenchFrame = "pad"
@@ -227,6 +237,19 @@ class SeeedB601PaxiniFollowerBase(Robot):
         self._consecutive_gripper_errors: int = 0
         self._consecutive_arm_send_errors: int = 0
         self._last_arm_fault_warn_t: float = 0.0
+
+        # Non-blocking background USB recovery state (FE-URT-1, PaXini board, USB cameras).
+        self._recovery_lock = threading.RLock()
+        self._recovery_stop_event = threading.Event()
+        self._gripper_bus_recovery_thread: threading.Thread | None = None
+        self._tactile_recovery_thread: threading.Thread | None = None
+        self._camera_recovery_threads: dict[str, threading.Thread] = {}
+        self._camera_lost: set[str] = set()
+        self._last_camera_frames: dict[str, Any] = {}
+        self._gripper_servo_port_cfg: str = "auto"
+        self._gripper_tactile_port_cfg: str = "auto"
+        self._gripper_should_enable_torque: bool = True
+        self._tactile_unhealthy_since: float | None = None
 
         self._in_safe_zero = False
         self._emergency_disable_requested = False
@@ -314,7 +337,10 @@ class SeeedB601PaxiniFollowerBase(Robot):
         return (
             self.bus is not None
             and self.gripper is not None
-            and all(cam.is_connected for cam in self.cameras.values())
+            and all(
+                cam.is_connected or (cam_key in self._camera_lost)
+                for cam_key, cam in self.cameras.items()
+            )
         )
 
     @property
@@ -335,6 +361,16 @@ class SeeedB601PaxiniFollowerBase(Robot):
     def tactile_fault_active(self) -> bool:
         """True if tactile sensors are unhealthy/disconnected while enabled."""
         return self._tactile_fault_active
+
+    @property
+    def gripper_bus_lost(self) -> bool:
+        """True while the Feetech FE-URT-1 servo USB bus is disconnected / recovering."""
+        return self._gripper_bus_lost
+
+    @property
+    def lost_cameras(self) -> tuple[str, ...]:
+        """Sorted names of cameras currently disconnected and awaiting background USB recovery."""
+        return tuple(sorted(self._camera_lost))
 
     def _add_motors_to_bus(self) -> None:
         raise NotImplementedError
@@ -396,6 +432,12 @@ class SeeedB601PaxiniFollowerBase(Robot):
         # Defer tactile tare until AFTER opening jaws & centering fingers so pads are untouched.
         g_cfg.tactile.tare_on_connect = False
         g_cfg.validate()
+
+        # Preserve configured port strings ("auto" or explicit COM/tty) for background USB recovery.
+        self._gripper_servo_port_cfg = str(g_cfg.servos.port)
+        self._gripper_tactile_port_cfg = str(g_cfg.tactile.port)
+        self._gripper_should_enable_torque = bool(enable_torque)
+        self._tactile_unhealthy_since = None
 
         ctrl = GripperController(
             config=g_cfg,
@@ -479,6 +521,11 @@ class SeeedB601PaxiniFollowerBase(Robot):
     def connect(self, calibrate: bool = True) -> None:
         if self.is_connected:
             raise DeviceAlreadyConnectedError(f"{self} already connected")
+
+        self._recovery_stop_event.clear()
+        self._camera_lost.clear()
+        self._last_camera_frames.clear()
+        self._tactile_unhealthy_since = None
 
         try:
             self._connect_arm_bus()
@@ -655,6 +702,7 @@ class SeeedB601PaxiniFollowerBase(Robot):
         """Disable torque on both the 6 arm motors and the 3 PaXini gripper servos."""
         if self.bus is None and self.gripper is None:
             raise DeviceNotConnectedError(f"{self} is not connected.")
+        self._gripper_should_enable_torque = False
         if self.bus is not None:
             try:
                 self.bus.disable_all()
@@ -970,6 +1018,7 @@ class SeeedB601PaxiniFollowerBase(Robot):
         """Run a Feetech gripper I/O call with 1-shot retry and graceful USB-drop isolation.
 
         Never lets a dropped gripper serial packet or USB reset crash the 6-DOF arm mid-air.
+        When `auto_reconnect_usb=True`, launches a non-blocking background recovery thread.
         """
         if self._gripper_bus_lost:
             return False, None
@@ -982,11 +1031,14 @@ class SeeedB601PaxiniFollowerBase(Robot):
             except (SerialException, OSError) as exc:
                 self._gripper_bus_lost = True
                 logger.error(
-                    "[GRIPPER USB LOST] %s failed (%s). Freezing gripper I/O and keeping 6-DOF arm alive "
-                    "so you can safely park the arm and press Ctrl+C.",
+                    "[GRIPPER USB LOST] %s failed (%s). Freezing gripper I/O and keeping 6-DOF arm alive%s.",
                     label,
                     exc,
+                    " — attempting background USB recovery"
+                    if self.config.auto_reconnect_usb
+                    else " so you can safely park the arm and press Ctrl+C",
                 )
+                self._ensure_gripper_bus_recovery_thread()
                 return False, None
             except FeetechBusError as exc:
                 if attempt == 0:
@@ -996,11 +1048,15 @@ class SeeedB601PaxiniFollowerBase(Robot):
                     self._gripper_bus_lost = True
                     logger.error(
                         "[GRIPPER BUS LOST] %s failed %d consecutive ticks (%s). Freezing gripper I/O "
-                        "and keeping 6-DOF arm alive.",
+                        "and keeping 6-DOF arm alive%s.",
                         label,
                         self._consecutive_gripper_errors,
                         exc,
+                        " — attempting background USB recovery"
+                        if self.config.auto_reconnect_usb
+                        else "",
                     )
+                    self._ensure_gripper_bus_recovery_thread()
                 else:
                     logger.warning(
                         "[GRIPPER GLITCH] %s dropped after retry (%d/5): %s",
@@ -1010,6 +1066,473 @@ class SeeedB601PaxiniFollowerBase(Robot):
                     )
                 return False, None
         return False, None
+
+    # ------------------------------------------------------------------
+    # Non-Blocking Background USB Recovery (FE-URT-1, PaXini Board, Cameras)
+    # ------------------------------------------------------------------
+    def _ensure_gripper_bus_recovery_thread(self) -> None:
+        if not self.config.auto_reconnect_usb or self._recovery_stop_event.is_set():
+            return
+        with self._recovery_lock:
+            if self.gripper is None:
+                return
+            t = self._gripper_bus_recovery_thread
+            if t is not None and t.is_alive():
+                return
+            t = threading.Thread(
+                target=self._gripper_bus_recovery_loop,
+                name="b601-paxini-servo-recovery",
+                daemon=True,
+            )
+            self._gripper_bus_recovery_thread = t
+            t.start()
+
+    def _gripper_bus_recovery_loop(self) -> None:
+        gripper = self.gripper
+        if gripper is None:
+            return
+        # Close stale handle first so Windows releases the COM port before replug.
+        try:
+            gripper.bus.close()
+        except Exception:
+            pass
+
+        interval = max(0.05, float(self.config.usb_reconnect_interval_s))
+        wait_s = min(0.5, interval)
+        while not self._recovery_stop_event.is_set() and self._gripper_bus_lost:
+            if self._recovery_stop_event.wait(timeout=wait_s):
+                return
+            wait_s = interval
+            if self._try_reconnect_gripper_bus_once():
+                return
+
+    def _try_reconnect_gripper_bus_once(self) -> bool:
+        gripper = self.gripper
+        if gripper is None or self._recovery_stop_event.is_set():
+            return False
+
+        s_cfg = gripper.cfg.servos
+        is_real_bus = isinstance(gripper.bus, FeetechSTSBus)
+        cand_bus: Any = (
+            FeetechSTSBus(
+                port=self._gripper_servo_port_cfg,
+                baudrate=s_cfg.baudrate,
+                timeout_s=s_cfg.timeout_s,
+            )
+            if is_real_bus
+            else gripper.bus
+        )
+        servo_map = (
+            ("gripper", s_cfg.gripper),
+            ("left_finger", s_cfg.left_finger),
+            ("right_finger", s_cfg.right_finger),
+        )
+        try:
+            cand_bus.connect()
+            # Re-verify single-turn [0, 4095] EEPROM safety on ALL 3 servos before torque-on!
+            eeprom_infos = {}
+            for name, sc in servo_map:
+                eeprom_infos[name] = cand_bus.verify_single_turn_safety(
+                    sc.id,
+                    tolerance_ticks=s_cfg.startup_position_tolerance_ticks,
+                    require_non_wrapping=s_cfg.require_non_wrapping_eeprom,
+                )
+
+            tg = cand_bus.read_telemetry(s_cfg.gripper.id)
+            tl = cand_bus.read_telemetry(s_cfg.left_finger.id)
+            tr = cand_bus.read_telemetry(s_cfg.right_finger.id)
+            cur_w = float(gripper.kin.tick_to_width_mm(tg.position_tick))
+            cur_l = float(gripper.kin.tick_to_finger_deg("left", tl.position_tick))
+            cur_r = float(gripper.kin.tick_to_finger_deg("right", tr.position_tick))
+
+            with self._recovery_lock:
+                if (
+                    self._recovery_stop_event.is_set()
+                    or self.gripper is not gripper
+                    or self._emergency_disable_requested
+                ):
+                    if is_real_bus:
+                        try:
+                            cand_bus.close()
+                        except Exception:
+                            pass
+                    return False
+
+                want_torque = bool(
+                    self._gripper_should_enable_torque
+                    and not (
+                        self._tactile_fault_active
+                        and gripper.cfg.control.on_tactile_fault == "disable"
+                    )
+                )
+                for _, sc in servo_map:
+                    cand_bus.set_torque_limit(sc.id, s_cfg.default_torque_limit)
+                    cand_bus.set_torque_enable(sc.id, want_torque)
+
+                gripper.bus = cand_bus
+                gripper.eeprom_info.update(eeprom_infos)
+                gripper._torque_enabled = want_torque
+                gripper._connected = True
+                if (
+                    is_real_bus
+                    and isinstance(gripper.sensor, PaxiniHighSpeedSensor)
+                    and getattr(cand_bus, "port", None)
+                ):
+                    gripper.sensor._exclude_ports.add(cand_bus.port)
+
+                # Sync to live physical pose (never auto-open/drop a held object on reconnect!).
+                self._last_gripper_cmd_mm = cur_w
+                self._last_left_finger_cmd_deg = cur_l
+                self._last_right_finger_cmd_deg = cur_r
+                self._clear_force_guard_latch()
+                self._obs_fresh_for_action = False
+                self._consecutive_gripper_errors = 0
+                self._gripper_bus_lost = False
+
+            logger.info(
+                "[GRIPPER RECOVERED] Reconnected Feetech FE-URT-1 on %s "
+                "(width=%.1f mm, L=%.1f deg, R=%.1f deg, torque=%s).",
+                getattr(cand_bus, "port", "mock"),
+                cur_w,
+                cur_l,
+                cur_r,
+                want_torque,
+            )
+            return True
+        except SafetyLimitError as exc:
+            logger.error(
+                "[GRIPPER RECOVERY BLOCKED] Single-turn EEPROM safety check failed: %s — refusing torque.",
+                exc,
+            )
+            if is_real_bus:
+                try:
+                    cand_bus.close()
+                except Exception:
+                    pass
+            return False
+        except Exception as exc:
+            logger.debug("Feetech FE-URT-1 reconnect attempt failed: %s", exc)
+            if is_real_bus:
+                try:
+                    cand_bus.close()
+                except Exception:
+                    pass
+            return False
+
+    def _maybe_start_tactile_recovery(self, tactile_healthy: bool) -> None:
+        if not self.config.enable_tactile or self.gripper is None or self.gripper.sensor is None:
+            return
+        if tactile_healthy:
+            self._tactile_unhealthy_since = None
+            self._tactile_fault_active = False
+            return
+
+        self._tactile_fault_active = True
+        now = time.monotonic()
+        if self._tactile_unhealthy_since is None:
+            self._tactile_unhealthy_since = now
+
+        if not self.config.auto_reconnect_usb or self._recovery_stop_event.is_set():
+            return
+
+        sensor = self.gripper.sensor
+        poll_thread = getattr(sensor, "_thread", None)
+        stream_dead = isinstance(sensor, PaxiniHighSpeedSensor) and (
+            poll_thread is None or not poll_thread.is_alive()
+        )
+        if stream_dead or (now - self._tactile_unhealthy_since) >= float(
+            self.config.tactile_reconnect_stale_s
+        ):
+            self._ensure_tactile_recovery_thread()
+
+    def _ensure_tactile_recovery_thread(self) -> None:
+        if not self.config.auto_reconnect_usb or self._recovery_stop_event.is_set():
+            return
+        with self._recovery_lock:
+            if self.gripper is None or self.gripper.sensor is None:
+                return
+            t = self._tactile_recovery_thread
+            if t is not None and t.is_alive():
+                return
+            t = threading.Thread(
+                target=self._tactile_recovery_loop,
+                name="b601-paxini-tactile-recovery",
+                daemon=True,
+            )
+            self._tactile_recovery_thread = t
+            t.start()
+
+    def _tactile_recovery_loop(self) -> None:
+        gripper = self.gripper
+        if gripper is None or gripper.sensor is None:
+            return
+        old_sensor = gripper.sensor
+        is_real_sensor = isinstance(old_sensor, PaxiniHighSpeedSensor)
+
+        # Preserve original free-air tare offsets so reconnecting while grasping an object
+        # still reports true contact force instead of zeroing out the held object!
+        saved_tare_l: np.ndarray | None = None
+        saved_tare_r: np.ndarray | None = None
+        saved_tare_tax_l: np.ndarray | None = None
+        saved_tare_tax_r: np.ndarray | None = None
+        if is_real_sensor:
+            with old_sensor._lock:
+                saved_tare_l = old_sensor._tare_left.copy()
+                saved_tare_r = old_sensor._tare_right.copy()
+                if old_sensor._tare_taxels_left is not None:
+                    saved_tare_tax_l = old_sensor._tare_taxels_left.copy()
+                if old_sensor._tare_taxels_right is not None:
+                    saved_tare_tax_r = old_sensor._tare_taxels_right.copy()
+            # Release stale COM port handle immediately while keeping old_sensor attached
+            # so get_latest() keeps returning frozen frame & Layer-2 fail-safe stays active.
+            try:
+                old_sensor.close()
+            except Exception:
+                pass
+
+        logger.warning(
+            "[TACTILE RECOVERY] Starting background PaXini USB recovery (Layer-2 closing fail-safe remains active)."
+        )
+        interval = max(0.05, float(self.config.usb_reconnect_interval_s))
+        wait_s = min(0.5, interval)
+        while not self._recovery_stop_event.is_set() and self.gripper is gripper:
+            if self._recovery_stop_event.wait(timeout=wait_s):
+                return
+            wait_s = interval
+            if self._try_reconnect_tactile_once(
+                gripper,
+                old_sensor,
+                is_real_sensor=is_real_sensor,
+                saved_tare_l=saved_tare_l,
+                saved_tare_r=saved_tare_r,
+                saved_tare_tax_l=saved_tare_tax_l,
+                saved_tare_tax_r=saved_tare_tax_r,
+            ):
+                return
+
+    def _try_reconnect_tactile_once(
+        self,
+        gripper: GripperController,
+        old_sensor: Any,
+        *,
+        is_real_sensor: bool,
+        saved_tare_l: np.ndarray | None,
+        saved_tare_r: np.ndarray | None,
+        saved_tare_tax_l: np.ndarray | None,
+        saved_tare_tax_r: np.ndarray | None,
+    ) -> bool:
+        if self._recovery_stop_event.is_set() or self.gripper is not gripper:
+            return False
+
+        new_sensor: Any = old_sensor
+        try:
+            if is_real_sensor:
+                exclude_ports: set[str] = set()
+                if not self.config.mock_arm and _looks_like_serial_port(self.config.port):
+                    exclude_ports.add(self.config.port)
+                if isinstance(gripper.bus, FeetechSTSBus) and gripper.bus.is_connected:
+                    exclude_ports.add(gripper.bus.port)
+
+                new_sensor = PaxiniHighSpeedSensor(
+                    port=self._gripper_tactile_port_cfg,
+                    left_channel=old_sensor.left_channel,
+                    right_channel=old_sensor.right_channel,
+                    poll_hz=getattr(old_sensor, "poll_hz", 100.0),
+                    exclude_ports=exclude_ports,
+                )
+                if saved_tare_l is not None:
+                    new_sensor._tare_left = saved_tare_l.copy()
+                if saved_tare_r is not None:
+                    new_sensor._tare_right = saved_tare_r.copy()
+                if saved_tare_tax_l is not None:
+                    new_sensor._tare_taxels_left = saved_tare_tax_l.copy()
+                if saved_tare_tax_r is not None:
+                    new_sensor._tare_taxels_right = saved_tare_tax_r.copy()
+
+                new_sensor.connect(require_binding=True)
+
+                # Wait briefly for first live auto-push frame before swapping sensor in.
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline:
+                    if self._recovery_stop_event.is_set():
+                        new_sensor.close()
+                        return False
+                    if new_sensor.has_received_frame:
+                        break
+                    time.sleep(0.05)
+                if not new_sensor.has_received_frame:
+                    new_sensor.close()
+                    return False
+            else:
+                if not getattr(old_sensor, "_connected", True):
+                    old_sensor.connect()
+                if not gripper.is_tactile_healthy():
+                    return False
+
+            with self._recovery_lock:
+                if self._recovery_stop_event.is_set() or self.gripper is not gripper:
+                    if is_real_sensor:
+                        try:
+                            new_sensor.close()
+                        except Exception:
+                            pass
+                    return False
+
+                gripper.sensor = new_sensor
+                self._tactile_fault_active = False
+                self._tactile_unhealthy_since = None
+
+                # If on_tactile_fault='disable' cut gripper torque during the drop, safely restore
+                # torque at the current physical pose ONLY after re-verifying single-turn EEPROM safety.
+                if (
+                    self._gripper_should_enable_torque
+                    and not self._gripper_bus_lost
+                    and not gripper.torque_enabled
+                    and not self._emergency_disable_requested
+                ):
+                    s_cfg = gripper.cfg.servos
+
+                    def _verify_and_enable_torque() -> None:
+                        for sc in (s_cfg.gripper, s_cfg.left_finger, s_cfg.right_finger):
+                            gripper.bus.verify_single_turn_safety(
+                                sc.id,
+                                tolerance_ticks=s_cfg.startup_position_tolerance_ticks,
+                                require_non_wrapping=s_cfg.require_non_wrapping_eeprom,
+                            )
+                        gripper.set_torque(True)
+
+                    ok, live_st = self._call_gripper_io("get_state(tactile_recover)", gripper.get_state)
+                    if ok and live_st is not None:
+                        self._last_gripper_cmd_mm = float(live_st.width_mm)
+                        self._last_left_finger_cmd_deg = float(live_st.left_finger_deg)
+                        self._last_right_finger_cmd_deg = float(live_st.right_finger_deg)
+                        self._clear_force_guard_latch()
+                        self._obs_fresh_for_action = False
+                        try:
+                            ok_t, _ = self._call_gripper_io(
+                                "set_torque(tactile_recover)", _verify_and_enable_torque
+                            )
+                            if ok_t:
+                                logger.info(
+                                    "[TACTILE RECOVERED] Re-enabled gripper torque safely at current pose."
+                                )
+                        except SafetyLimitError as exc:
+                            logger.error(
+                                "[TACTILE RECOVERED] Refusing to re-enable gripper torque — "
+                                "single-turn EEPROM safety check failed: %s",
+                                exc,
+                            )
+
+            logger.info(
+                "[TACTILE RECOVERED] Reconnected PaXini tactile board on %s "
+                "(left=%s, right=%s; preserved free-air tare).",
+                getattr(new_sensor, "port", "mock"),
+                getattr(new_sensor, "left_channel", None),
+                getattr(new_sensor, "right_channel", None),
+            )
+            return True
+        except Exception as exc:
+            logger.debug("PaXini tactile reconnect attempt failed: %s", exc)
+            if is_real_sensor and new_sensor is not old_sensor:
+                try:
+                    new_sensor.close()
+                except Exception:
+                    pass
+            return False
+
+    def _fill_cached_camera_obs(
+        self,
+        obs_dict: dict[str, Any],
+        cam_key: str,
+        want_rgb: bool,
+        want_depth: bool,
+    ) -> None:
+        if want_rgb:
+            cached = self._last_camera_frames.get(cam_key)
+            if cached is None:
+                shape = self._cameras_ft.get(cam_key, (480, 640, 3))
+                cached = np.zeros(shape, dtype=np.uint8)
+            obs_dict[cam_key] = cached
+        if want_depth:
+            d_key = f"{cam_key}_depth"
+            cached_d = self._last_camera_frames.get(d_key)
+            if cached_d is None:
+                shape_d = self._cameras_ft.get(d_key, (480, 640, 1))
+                cached_d = np.zeros(shape_d, dtype=np.uint16)
+            obs_dict[d_key] = cached_d
+
+    def _ensure_camera_recovery_thread(self, cam_key: str) -> None:
+        if not self.config.auto_reconnect_usb or self._recovery_stop_event.is_set():
+            return
+        with self._recovery_lock:
+            if cam_key not in self.cameras:
+                return
+            t = self._camera_recovery_threads.get(cam_key)
+            if t is not None and t.is_alive():
+                return
+            t = threading.Thread(
+                target=self._camera_recovery_loop,
+                args=(cam_key,),
+                name=f"b601-camera-recovery-{cam_key}",
+                daemon=True,
+            )
+            self._camera_recovery_threads[cam_key] = t
+            t.start()
+
+    def _camera_recovery_loop(self, cam_key: str) -> None:
+        cam = self.cameras.get(cam_key)
+        cfg = self.config.cameras.get(cam_key)
+        if cam is None or cfg is None:
+            return
+        want_rgb = getattr(cam, "use_rgb", getattr(cfg, "use_rgb", True))
+        want_depth = getattr(cam, "use_depth", getattr(cfg, "use_depth", False))
+
+        # Release dead USB/pipeline handle first.
+        try:
+            cam.disconnect()
+        except Exception:
+            pass
+
+        interval = max(0.05, float(self.config.usb_reconnect_interval_s))
+        wait_s = min(0.5, interval)
+        while not self._recovery_stop_event.is_set() and cam_key in self._camera_lost:
+            if self._recovery_stop_event.wait(timeout=wait_s):
+                return
+            wait_s = interval
+            try:
+                cam.connect()
+                rgb_frame = None
+                depth_frame = None
+                if want_rgb:
+                    rgb_frame = cam.read_latest() if hasattr(cam, "read_latest") else cam.async_read()
+                if want_depth:
+                    depth_frame = (
+                        cam.read_latest_depth()
+                        if hasattr(cam, "read_latest_depth")
+                        else cam.async_read_depth()
+                    )
+
+                with self._recovery_lock:
+                    if self._recovery_stop_event.is_set():
+                        try:
+                            cam.disconnect()
+                        except Exception:
+                            pass
+                        return
+                    if rgb_frame is not None:
+                        self._last_camera_frames[cam_key] = rgb_frame
+                    if depth_frame is not None:
+                        self._last_camera_frames[f"{cam_key}_depth"] = depth_frame
+                    self._camera_lost.discard(cam_key)
+
+                logger.info("[CAMERA RECOVERED] Reconnected camera '%s'.", cam_key)
+                return
+            except Exception as exc:
+                logger.debug("Camera '%s' reconnect attempt failed: %s", cam_key, exc)
+                try:
+                    cam.disconnect()
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------------
     # Observation & Action
@@ -1049,11 +1572,17 @@ class SeeedB601PaxiniFollowerBase(Robot):
             st = live_st
             self._last_gripper_state = st
             self._obs_fresh_for_action = True
-            self._tactile_fault_active = bool(self.config.enable_tactile and not st.tactile_healthy)
+            self._maybe_start_tactile_recovery(bool(st.tactile_healthy))
             self._check_gripper_health(st)
         elif self._last_gripper_state is not None:
             st = self._last_gripper_state
             self._obs_fresh_for_action = False
+            if self.config.enable_tactile and self.gripper.sensor is not None:
+                try:
+                    tactile_ok = self.gripper.is_tactile_healthy()
+                except Exception:
+                    tactile_ok = bool(st.tactile_healthy)
+                self._maybe_start_tactile_recovery(tactile_ok)
         else:
             raise FeetechBusError("Gripper state unavailable and no cached state exists.")
 
@@ -1106,18 +1635,42 @@ class SeeedB601PaxiniFollowerBase(Robot):
             obs_dict["tactile_left_img"] = self._tactile_renderer.render(st.tactile.left.taxels_n)
             obs_dict["tactile_right_img"] = self._tactile_renderer.render(st.tactile.right.taxels_n)
 
-        # 3. Cameras (non-blocking read_latest when available; supports RealSense RGB & depth)
+        # 3. Cameras (non-blocking read_latest with cached-frame fallback & background USB recovery)
         for cam_key, cam in self.cameras.items():
-            if getattr(cam, "use_rgb", True):
-                obs_dict[cam_key] = (
-                    cam.read_latest() if hasattr(cam, "read_latest") else cam.async_read()
+            cfg = self.config.cameras[cam_key]
+            want_rgb = getattr(cam, "use_rgb", getattr(cfg, "use_rgb", True))
+            want_depth = getattr(cam, "use_depth", getattr(cfg, "use_depth", False))
+
+            if cam_key in self._camera_lost:
+                self._fill_cached_camera_obs(obs_dict, cam_key, want_rgb, want_depth)
+                continue
+
+            try:
+                if want_rgb:
+                    frame = cam.read_latest() if hasattr(cam, "read_latest") else cam.async_read()
+                    obs_dict[cam_key] = frame
+                    self._last_camera_frames[cam_key] = frame
+                if want_depth:
+                    d_frame = (
+                        cam.read_latest_depth()
+                        if hasattr(cam, "read_latest_depth")
+                        else cam.async_read_depth()
+                    )
+                    obs_dict[f"{cam_key}_depth"] = d_frame
+                    self._last_camera_frames[f"{cam_key}_depth"] = d_frame
+            except Exception as exc:
+                if not self.config.auto_reconnect_usb:
+                    raise
+                with self._recovery_lock:
+                    self._camera_lost.add(cam_key)
+                logger.error(
+                    "[CAMERA USB LOST] Camera '%s' read failed (%s). Holding last frame and keeping "
+                    "6-DOF arm alive — attempting background USB recovery.",
+                    cam_key,
+                    exc,
                 )
-            if getattr(cam, "use_depth", False):
-                obs_dict[f"{cam_key}_depth"] = (
-                    cam.read_latest_depth()
-                    if hasattr(cam, "read_latest_depth")
-                    else cam.async_read_depth()
-                )
+                self._fill_cached_camera_obs(obs_dict, cam_key, want_rgb, want_depth)
+                self._ensure_camera_recovery_thread(cam_key)
 
         return obs_dict
 
@@ -1228,7 +1781,7 @@ class SeeedB601PaxiniFollowerBase(Robot):
 
         # 2. Layer-2 tactile fault fail-safe (never bypass GripperController's hold/disable!).
         if self.gripper.sensor is not None and not tactile_healthy:
-            self._tactile_fault_active = True
+            self._maybe_start_tactile_recovery(False)
             self._force_guard_active = True
             if req_w < cur_w - 0.2:
                 self._force_guard_latched = False
@@ -1549,10 +2102,14 @@ class SeeedB601PaxiniFollowerBase(Robot):
         any_open = (
             self.bus is not None
             or self.gripper is not None
+            or bool(self._camera_lost)
             or any(cam.is_connected for cam in self.cameras.values())
         )
         if not any_open:
             raise DeviceNotConnectedError(f"{self} is not connected.")
+
+        # Immediately cancel any background USB recovery threads before shutdown.
+        self._recovery_stop_event.set()
 
         safe_zero_interrupted = False
         try:
@@ -1612,13 +2169,31 @@ class SeeedB601PaxiniFollowerBase(Robot):
                 except Exception:
                     logger.exception("Gripper safe shutdown motion failed.")
         finally:
-            # ALWAYS disable gripper & arm torque and release hardware even if interrupted!
-            if self.gripper is not None:
+            # ALWAYS stop recovery threads, disable gripper & arm torque, and release hardware!
+            self._recovery_stop_event.set()
+            if not safe_zero_interrupted and not self._emergency_disable_requested:
+                for rec_t in (
+                    self._gripper_bus_recovery_thread,
+                    self._tactile_recovery_thread,
+                    *self._camera_recovery_threads.values(),
+                ):
+                    if rec_t is not None and rec_t.is_alive():
+                        rec_t.join(timeout=0.25)
+            self._gripper_bus_recovery_thread = None
+            self._tactile_recovery_thread = None
+            self._camera_recovery_threads.clear()
+            self._camera_lost.clear()
+            self._last_camera_frames.clear()
+            self._tactile_unhealthy_since = None
+
+            with self._recovery_lock:
+                gripper_to_close = self.gripper
+                self.gripper = None
+            if gripper_to_close is not None:
                 try:
-                    self.gripper.close(disable_torque=self.config.disable_torque_on_disconnect)
+                    gripper_to_close.close(disable_torque=self.config.disable_torque_on_disconnect)
                 except Exception as exc:
                     logger.warning("Error closing PaXini gripper during disconnect: %s", exc)
-                self.gripper = None
 
             if self.bus is not None:
                 if self.config.disable_torque_on_disconnect:

@@ -537,3 +537,172 @@ def test_downstream_lerobot_record_replay_and_rollout_hold_compatibility() -> No
         assert obs_frame["observation.images.tactile_left_img"].shape == (128, 64, 3)
     finally:
         robot.disconnect()
+
+
+def test_gripper_usb_background_recovery_verifies_eeprom_and_resumes_without_jump() -> None:
+    """FE-URT-1 USB drop freezes gripper, retries in background, re-verifies EEPROM safety, and resumes."""
+    robot = _make_mock_robot(
+        auto_reconnect_usb=True,
+        usb_reconnect_interval_s=0.05,
+        max_gripper_step_mm=None,
+        gripper_speed_ticks_s=3000,
+    )
+    robot.connect()
+    try:
+        assert robot.gripper is not None
+        # Move jaws partially closed (70 mm) and let them settle so we verify recovery holds
+        # the physical pose instead of snapping/opening back to 102 mm!
+        robot.send_action({"gripper.pos": 70.0})
+        time.sleep(0.35)
+        pre_drop_obs = robot.get_observation()
+        assert abs(pre_drop_obs["gripper.pos"] - 70.0) < 2.0
+
+        # Simulate USB unplug: bus read_telemetry & connect fail until cable is "replugged".
+        bus = robot.gripper.bus
+        orig_read = bus.read_telemetry
+        orig_connect = bus.connect
+        orig_verify = bus.verify_single_turn_safety
+        state = {"unplugged": True, "verify_calls": 0}
+
+        def flaky_read(sid):
+            if state["unplugged"]:
+                raise OSError("Device unplugged (COM port disappeared)")
+            return orig_read(sid)
+
+        def flaky_connect():
+            if state["unplugged"]:
+                raise OSError("Port not found")
+            return orig_connect()
+
+        def tracked_verify(*args, **kwargs):
+            state["verify_calls"] += 1
+            return orig_verify(*args, **kwargs)
+
+        bus.read_telemetry = flaky_read  # type: ignore[method-assign]
+        bus.connect = flaky_connect  # type: ignore[method-assign]
+        bus.verify_single_turn_safety = tracked_verify  # type: ignore[method-assign]
+
+        # Trigger disconnect detection -> arm remains alive, gripper frozen.
+        obs_lost = robot.get_observation()
+        assert robot.gripper_bus_lost is True
+        assert "shoulder_pan.pos" in obs_lost
+
+        # Replug USB -> background thread must verify all 3 servos' EEPROM safety and recover!
+        state["unplugged"] = False
+        deadline = time.monotonic() + 2.0
+        while robot.gripper_bus_lost and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        assert robot.gripper_bus_lost is False
+        assert state["verify_calls"] >= 3
+        assert robot.gripper.torque_enabled is True
+        # Recovered at physical width (did not snap/open back to 102 mm).
+        assert abs(robot._last_gripper_cmd_mm - pre_drop_obs["gripper.pos"]) < 3.0
+
+        # Normal gripper control works again after recovery!
+        applied = robot.send_action({"gripper.pos": 55.0})
+        assert applied["gripper.pos"] < pre_drop_obs["gripper.pos"]
+    finally:
+        robot.disconnect()
+
+
+def test_tactile_usb_background_recovery_restores_health_and_torque() -> None:
+    """PaXini tactile disconnect triggers Layer-2 fail-safe and auto-recovers once stream returns."""
+    robot = _make_mock_robot(
+        on_tactile_fault="disable",
+        auto_reconnect_usb=True,
+        usb_reconnect_interval_s=0.05,
+        tactile_reconnect_stale_s=0.05,
+        max_gripper_step_mm=None,
+    )
+    robot.connect()
+    try:
+        assert robot.gripper is not None and robot.gripper.sensor is not None
+        # Simulate PaXini USB unplug (stream goes stale).
+        robot.gripper.sensor.set_stale(True)  # type: ignore[union-attr]
+        robot.get_observation()
+        robot.send_action({"gripper.pos": 40.0})
+        assert robot.tactile_fault_active is True
+        assert robot.gripper.torque_enabled is False
+
+        # Wait past stale threshold so background tactile recovery thread starts, then "replug" sensor.
+        time.sleep(0.08)
+        robot.get_observation()
+        robot.gripper.sensor.set_stale(False)  # type: ignore[union-attr]
+
+        deadline = time.monotonic() + 2.0
+        while robot.tactile_fault_active and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        assert robot.tactile_fault_active is False
+        assert robot.gripper.torque_enabled is True
+        obs = robot.get_observation()
+        assert "tactile_left_fz" in obs
+    finally:
+        robot.disconnect()
+
+
+def test_camera_usb_drop_holds_last_frame_and_recovers_in_background() -> None:
+    """USB camera disconnect serves cached frame (arm stays alive) and auto-recovers on replug."""
+    from types import SimpleNamespace
+
+    class _FlakyCamera:
+        def __init__(self) -> None:
+            self.is_connected = True
+            self.use_rgb = True
+            self.use_depth = False
+            self.height = 16
+            self.width = 24
+            self.unplugged = False
+            self.frame_val = 10
+
+        def connect(self) -> None:
+            if self.unplugged:
+                raise RuntimeError("USB camera disconnected")
+            self.is_connected = True
+
+        def disconnect(self) -> None:
+            self.is_connected = False
+
+        def read_latest(self) -> np.ndarray:
+            if self.unplugged or not self.is_connected:
+                raise RuntimeError("RealSense frame didn't arrive within 5000ms")
+            self.frame_val += 1
+            return np.full((16, 24, 3), self.frame_val, dtype=np.uint8)
+
+    robot = _make_mock_robot(
+        auto_reconnect_usb=True,
+        usb_reconnect_interval_s=0.05,
+    )
+    cam = _FlakyCamera()
+    robot.cameras = {"wrist": cam}
+    robot.config.cameras = {"wrist": SimpleNamespace(height=16, width=24, use_rgb=True, use_depth=False)}  # type: ignore[dict-item]
+
+    robot.connect()
+    try:
+        obs1 = robot.get_observation()
+        cached_val = int(obs1["wrist"][0, 0, 0])
+        assert cached_val > 10
+
+        # Unplug camera USB -> get_observation() MUST NOT crash; returns cached frame & keeps robot connected!
+        cam.unplugged = True
+        obs_lost = robot.get_observation()
+        assert "wrist" in robot.lost_cameras
+        assert robot.is_connected is True
+        assert int(obs_lost["wrist"][0, 0, 0]) == cached_val
+
+        # Arm continues operating normally while camera is disconnected.
+        arm_applied = robot.send_action({"shoulder_pan.pos": 15.0})
+        assert abs(arm_applied["shoulder_pan.pos"] - 15.0) < 1e-6
+
+        # Replug camera -> background thread reconnects and live frames resume!
+        cam.unplugged = False
+        deadline = time.monotonic() + 2.0
+        while "wrist" in robot.lost_cameras and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        assert "wrist" not in robot.lost_cameras
+        obs_recovered = robot.get_observation()
+        assert int(obs_recovered["wrist"][0, 0, 0]) > cached_val
+    finally:
+        robot.disconnect()
