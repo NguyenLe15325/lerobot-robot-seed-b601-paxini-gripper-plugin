@@ -16,6 +16,14 @@
   - Never command `speed=0` or `acc=0`.
   - Keep `force_guard=True` (latched with hysteresis to prevent pumping oscillation on elastic objects) and the Layer-2 tactile disconnect fail-safe intact.
   - Maintain `_call_gripper_io()` retry + hard USB-drop isolation (`_gripper_bus_lost`) so a gripper serial drop never kills the 6-DOF arm.
+- **Background USB Recovery (`usb_recovery.py`) & Single-Owner Hardware I/O**:
+  - All FE-URT-1, PaXini tactile board, and USB camera reconnect attempts must run on background daemon threads (never blocking the 6-DOF arm CAN loop / RS-06 ~200 ms watchdog) and close stale handles first so Windows releases the COM/USB port.
+  - FE-URT-1 recovery must re-verify single-turn `[0, 4095]` EEPROM safety on all 3 servos before re-enabling torque and sync to live physical positions (never auto-open/drop a held object).
+  - PaXini tactile recovery must exclude active FE-URT-1 and serial CAN ports, preserve initial free-air tare offsets (never re-tare on a held object), and defer any post-fault Feetech torque restore to the main thread (single-owner servo I/O; never call Feetech I/O from the tactile thread).
+  - `disconnect()` and `_cleanup_partial_connect()` must cancel recovery threads immediately (`_recovery.stop_event.set()`) before shutdown; `disable_torque()` must permanently prevent recovery from re-enabling torque.
+  - Never blind-auto-re-enable 6-DOF arm CAN motors mid-air after persistent CAN faults/watchdogs (prevents violent high-torque snaps).
+- **Hot-Loop Efficiency**:
+  - Reuse fresh `get_observation()` CAN telemetry in `send_action()` (`poll_bus=not self._obs_fresh_for_action`) and cache the loaded gravity `PurePyModel` instead of re-resolving URDF paths per tick.
 - **320° Rotating Finger Range (`±160°` HW / `±158°` SW)**:
   - Keep URDFs (both robot & teleop), Pinocchio IK limits, `mapping.py`, teleop config defaults, and `webxr/index.html` HUD bar scaling (`/ 160.0`) synchronized if finger limits ever change.
 - **RobStride RS-06 CAN Timeout (Motors 1–3)**:
@@ -34,9 +42,11 @@
 - **Controller Mapping (User-Confirmed)**:
   - Thumbstick Y: finger pitch up/down (standard intuitive direction).
   - Thumbstick X: open/grip, handedness-aware (right controller: right=open, left=grip; left controller: left=open, right=grip).
+  - Index Trigger (hold, `joystick_precision`): Precision ("Snail") mode scales arm speed (`precision_scale=0.35`) independently from jaw & rotating finger speed/step caps (`gripper_precision_scale=0.2`), works with or without Grip clutch held, and must show active Precision status in both `webxr/index.html` and MeshCat even when clutch is released.
   - Button A / X: smooth **arm-only** home.
   - Thumbstick click (`button_stick`): smooth **finger-only** home to `0°` (leaves arm and jaw gripping servo untouched).
   - Button B / Y: single-tap toggles position-only orientation lock; double-tap aligns forward `+X`.
+- **Zero-Snap Mid-Clutch Re-Anchoring**: Any mid-clutch mode transition (Precision Mode toggle, Button B/Y orientation-lock toggle, or double-tap align forward) must re-anchor pose (`_reanchor_pose`) so neither TCP position nor wrist orientation ever snaps.
 
 ## Upstream LeRobot & Camera Compatibility
 - Upstream `lerobot/rollout/context.py` only forwards `.pos`/`.vel` float scalars for real robots (images always pass through). Default record/rollout workflows must use `--robot.include_tactile_wrench=false --robot.include_tactile_images=true`.

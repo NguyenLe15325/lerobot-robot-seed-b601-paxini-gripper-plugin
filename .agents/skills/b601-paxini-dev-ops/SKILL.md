@@ -18,6 +18,10 @@ pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-p
 ```
 
 - Both plugins are editable-installed in the active LeRobot conda env (`rebot`), so code edits take effect immediately.
+- **Fresh Windows PowerShell sessions (unactivated conda)**: Avoid `conda run -n rebot pytest ...` (it buffers stdout and can appear hung). Instead, locate the `rebot` env path via `conda info --envs` and invoke its Python directly:
+  ```powershell
+  & (Join-Path (conda info --base) "envs\rebot\python.exe") -m pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-paxini-meta-quest-3/tests -v
+  ```
 - **Windows PowerShell 5.1 note**: Avoid inline `python -c "..."` with nested double quotes (PowerShell strips inner quotes and can cause `SyntaxError: leading zeros in decimal integer literals`). Pipe a here-string instead:
   ```powershell
   @'
@@ -43,7 +47,10 @@ pytest lerobot-robot-seeed-b601-paxini-gripper/tests lerobot-teleoperator-b601-p
   ```
   Expected IDs: ID 1 (`gripper`, STS3250), ID 2 (`left_finger`, STS3215), ID 3 (`right_finger`, STS3215).
 - **`SensorPortMismatchError` (only 1 channel detected)** or **`FileNotFoundError` opening tactile COM port**: Check/reseat the PaXini high-speed board USB cable and individual pad flex cables.
-- **Transient `FeetechBusError` vs USB disconnect (`SerialException` / `PermissionError`)**: Transient read misses are retried once; hard USB drops latch `_gripper_bus_lost = True` and safely isolate gripper I/O while keeping the 6-DOF arm active.
+- **Transient glitches vs USB disconnects (`auto_reconnect_usb=True`)**:
+  - Transient `FeetechBusError` misses are retried once.
+  - Hard USB drops isolate the failed peripheral while keeping the 6-DOF arm alive and run non-blocking background recovery (`usb_recovery.py`): watch logs for `[GRIPPER USB LOST]` → `[GRIPPER RECOVERED]` (FE-URT-1, re-verifies EEPROM safety & live pose), `[TACTILE RECOVERY]` → `[TACTILE RECOVERED]` (PaXini board, preserves free-air tare), and `[CAMERA USB LOST]` → `[CAMERA RECOVERED]` (holds cached frames while reconnecting).
+  - Runtime health properties: `robot.gripper_bus_lost`, `robot.tactile_fault_active`, `robot.force_guard_active`, `robot.lost_cameras`.
 
 ### Intel RealSense D405 Wrist Camera
 - Discover connected cameras:

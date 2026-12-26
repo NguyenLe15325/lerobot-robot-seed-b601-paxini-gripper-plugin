@@ -351,6 +351,7 @@ class QuestPoseMapper:
         home_requested = bool(state.button_a and not self._prev_button_a)
         finger_center_requested = bool(state.button_stick and not self._prev_button_stick)
         forward_aligned = False
+        position_only_toggled = False
         if state.button_b and not self._prev_button_b:
             if (
                 self._last_button_b_press_t is not None
@@ -364,6 +365,7 @@ class QuestPoseMapper:
                 self._pre_tap_position_only = self._position_only
                 self._position_only = not self._position_only
                 self._last_button_b_press_t = now
+                position_only_toggled = True
 
         self._prev_button_a = bool(state.button_a)
         self._prev_button_b = bool(state.button_b)
@@ -381,6 +383,13 @@ class QuestPoseMapper:
             self._R_map = self._build_map_matrix(head_yaw_rad=self._calibrated_yaw_rad)
             if self._clutch_engaged:
                 self._reanchor_pose(ctrl_pos_xr, ctrl_rot_xr, current_ee_pos, current_ee_rot)
+                self._target_pos = self._anchor_ee_pos.copy()
+                self._target_rot = self._anchor_ee_rot.copy()
+        elif position_only_toggled and self._clutch_engaged:
+            # Seamless re-anchoring on orientation-lock toggle mid-clutch (zero wrist snap!).
+            self._reanchor_pose(ctrl_pos_xr, ctrl_rot_xr, current_ee_pos, current_ee_rot)
+            self._target_pos = self._anchor_ee_pos.copy()
+            self._target_rot = self._anchor_ee_rot.copy()
 
         # Precision ("Snail") mode in joystick_precision profile: hold Index Trigger.
         want_precision = (
@@ -426,7 +435,7 @@ class QuestPoseMapper:
                 self._target_rot = self._anchor_ee_rot.copy()
             self._precision_mode = want_precision
 
-        speed_mult = float(self.config.precision_scale) if self._precision_mode else 1.0
+        speed_mult = max(0.0, float(self.config.precision_scale)) if self._precision_mode else 1.0
         gripper_speed_mult = (
             max(0.0, float(self.config.gripper_precision_scale)) if self._precision_mode else 1.0
         )

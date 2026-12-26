@@ -631,13 +631,40 @@ def test_tactile_usb_background_recovery_restores_health_and_torque() -> None:
         robot.gripper.sensor.set_stale(False)  # type: ignore[union-attr]
 
         deadline = time.monotonic() + 2.0
-        while robot.tactile_fault_active and time.monotonic() < deadline:
+        while (robot.tactile_fault_active or not robot.gripper.torque_enabled) and time.monotonic() < deadline:
+            robot.get_observation()
             time.sleep(0.02)
 
         assert robot.tactile_fault_active is False
         assert robot.gripper.torque_enabled is True
         obs = robot.get_observation()
         assert "tactile_left_fz" in obs
+    finally:
+        robot.disconnect()
+
+
+def test_send_action_avoids_duplicate_can_poll_after_get_observation() -> None:
+    """When get_observation() already polled CAN this tick, send_action() reuses fresh motor state."""
+    robot = _make_mock_robot()
+    robot.connect()
+    try:
+        polls = {"n": 0}
+        orig_poll = robot.bus.poll_feedback_once
+
+        def counted_poll():
+            polls["n"] += 1
+            return orig_poll()
+
+        robot.bus.poll_feedback_once = counted_poll  # type: ignore[method-assign]
+
+        # Normal 1-tick cycle: get_observation() polls ONCE, send_action() reuses it (total = 1 poll!).
+        robot.get_observation()
+        robot.send_action({"shoulder_pan.pos": 5.0})
+        assert polls["n"] == 1
+
+        # Standalone send_action() without prior get_observation() MUST still poll CAN (total = 2).
+        robot.send_action({"shoulder_pan.pos": 10.0})
+        assert polls["n"] == 2
     finally:
         robot.disconnect()
 

@@ -394,6 +394,63 @@ def test_thumbstick_click_homes_fingers_and_double_tap_b_aligns_forward() -> Non
     assert out2.position_only is False  # Restored back to pre-tap state!
 
 
+def test_position_only_toggle_mid_clutch_reanchors_without_wrist_snap() -> None:
+    cfg = MapperConfig(frame_alignment="fixed", smoothing_alpha=1.0, double_tap_window_s=0.35)
+    p0 = np.array([0.3, 0.0, 0.25])
+    mapper = QuestPoseMapper(p0, np.eye(3), cfg)
+
+    # 1. Engage clutch and rotate controller 45 deg around XR Y (+Z robot yaw).
+    t = 1.0
+    out0 = mapper.update(
+        ControllerState(connected=True, timestamp=t, quat_xyzw=(0.0, 0.0, 0.0, 1.0), grip=1.0),
+        t,
+        p0,
+        np.eye(3),
+    )
+    q45 = tuple(Rotation.from_euler("y", math.radians(45.0)).as_quat())
+    t += 0.05
+    out_rot = mapper.update(
+        ControllerState(connected=True, timestamp=t, quat_xyzw=q45, grip=1.0),
+        t,
+        out0.target_pos,
+        out0.target_rot,
+    )
+    rot_before_lock = out_rot.target_rot.copy()
+    assert not np.allclose(rot_before_lock, np.eye(3), atol=1e-2)
+
+    # 2. Tap Button B/Y MID-CLUTCH to enable position-only lock -> MUST hold current 45 deg rotation,
+    #    NOT snap back to initial identity orientation!
+    t += 0.05
+    out_locked = mapper.update(
+        ControllerState(connected=True, timestamp=t, quat_xyzw=q45, grip=1.0, button_b=True),
+        t,
+        out_rot.target_pos,
+        rot_before_lock,
+    )
+    assert out_locked.position_only is True
+    assert np.allclose(out_locked.target_rot, rot_before_lock, atol=1e-6)
+
+    # 3. Rotate hand further to 90 deg while locked -> target_rot stays locked at 45 deg.
+    q90 = tuple(Rotation.from_euler("y", math.radians(90.0)).as_quat())
+    t += 0.5  # Outside double-tap window
+    mapper.update(
+        ControllerState(connected=True, timestamp=t, quat_xyzw=q90, grip=1.0, button_b=False),
+        t,
+        out_locked.target_pos,
+        rot_before_lock,
+    )
+    # 4. Tap Button B/Y again MID-CLUTCH to unlock -> MUST NOT snap by the accumulated 45 deg twist!
+    t += 0.05
+    out_unlocked = mapper.update(
+        ControllerState(connected=True, timestamp=t, quat_xyzw=q90, grip=1.0, button_b=True),
+        t,
+        out_locked.target_pos,
+        rot_before_lock,
+    )
+    assert out_unlocked.position_only is False
+    assert np.allclose(out_unlocked.target_rot, rot_before_lock, atol=1e-6)
+
+
 def test_trigger_jaws_profile_supports_analog_jaws_and_differential_fingers() -> None:
     cfg = MapperConfig(
         control_profile="trigger_jaws",
